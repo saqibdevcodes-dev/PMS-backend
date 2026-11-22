@@ -6,7 +6,7 @@ import { db, transaction, lock } from '../../database/client.js';
 import { endpoint, pageQuery, pagination, paged, uuid, password, id } from '../../common/http.js';
 import { positiveMoney, money, decimal } from '../../common/money.js';
 import { AppError, found, requireState } from '../../common/errors.js';
-import { audit, reference, outbox } from '../../common/operations.js';
+import { audit, reference } from '../../common/operations.js';
 import { permissions } from '../../common/permissions.js';
 import { identityHash, encrypt, decrypt } from '../../common/security.js';
 import { passwordHash, verifyUserPassword } from '../auth/service.js';
@@ -19,6 +19,8 @@ import {
 } from '../images/service.js';
 import { defaultAccounts } from '../finance/service.js';
 import { scopedUnit, unitState } from '../inventory/service.js';
+import { unitBody, unitFields } from '../inventory/schema.js';
+import { plotCapacity, requirePlotCapacity } from '../inventory/capacity.js';
 import { emailUser, welcomeUser, webLink } from '../../common/notifications.js';
 import { setCustomerProfilePhoto } from '../portal/profile-photo.js';
 import { generateCustomerPassword, queueCredentials } from '../portal/credentials.js';
@@ -49,6 +51,11 @@ const projectBody = z
       .string()
       .refine((v) => DateTime.now().setZone(v).isValid)
       .default('Asia/Karachi'),
+    plannedPlotCount: z.number().int().min(1).max(1000000).optional(),
+    plannedPlotArea: positiveMoney.optional(),
+    plotAreaUnit: z
+      .enum(['marla', 'kanal', 'sq ft', 'sq yd', 'sq m', 'acre', 'hectare'])
+      .optional(),
     ndcValidityDays: z.number().int().min(1).max(365).default(30),
   })
   .strict();
@@ -66,37 +73,6 @@ const companyBody = z
       .default(''),
   })
   .strict();
-const unitFields = z
-  .object({
-    number: z.string().min(1).max(100),
-    type: z.enum(['RESIDENTIAL_PLOT', 'COMMERCIAL_PLOT', 'APARTMENT', 'SHOP', 'OFFICE', 'OTHER']),
-    typeDetails: z.string().trim().min(2).max(100).optional(),
-    photoId: uuid.optional(),
-    photoIds: z.array(uuid).max(20).optional(),
-    featureImages: z
-      .array(z.object({ feature: z.string().min(1).max(100), imageId: uuid }).strict())
-      .max(30)
-      .default([]),
-    phase: z.string().max(100).optional(),
-    block: z.string().max(100).optional(),
-    tower: z.string().max(100).optional(),
-    sector: z.string().max(100).optional(),
-    floor: z.string().max(100).optional(),
-    size: positiveMoney,
-    measurementUnit: z.enum(['marla', 'kanal', 'sq ft', 'sq yd', 'sq m', 'acre', 'hectare']),
-    features: z.array(z.string().max(100)).max(30).default([]),
-    price: positiveMoney,
-    charges: money.default('0'),
-  })
-  .strict();
-const unitBody = unitFields.superRefine((v, ctx) => {
-  if (v.type === 'OTHER' && !v.typeDetails)
-    ctx.addIssue({
-      code: 'custom',
-      path: ['typeDetails'],
-      message: 'Describe the property type.',
-    });
-});
 const phoneNumber = z
   .string()
   .trim()
@@ -112,7 +88,10 @@ export const customerBody = z
     ),
     phone: phoneNumber,
     secondaryPhone: z.preprocess((v) => (v === '' ? null : v), phoneNumber.nullable().optional()),
-    email: z.preprocess((v) => (v === '' ? null : v), z.string().email().nullable().optional()),
+    email: z.preprocess(
+      (v) => (v === '' ? null : v),
+      z.string().trim().email().toLowerCase().nullable().optional(),
+    ),
     address: z.preprocess((v) => (v === '' ? null : v), z.string().max(1000).nullable().optional()),
     photoId: z.preprocess((v) => (v === '' ? null : v), uuid.nullable().optional()),
     identity: z
@@ -122,9 +101,16 @@ export const customerBody = z
       .regex(/^[a-zA-Z0-9 -]+$/),
     identityType: z.enum(['CNIC', 'PASSPORT']).default('CNIC'),
     communicationConsent: z.boolean().default(false),
+    portalAccessEnabled: z.boolean().default(true),
   })
   .strict();
-const customerCreateBody = customerBody.extend({ email: z.email() }).superRefine((v, ctx) => {
+const customerCreateBody = customerBody.superRefine((v, ctx) => {
+  if (v.portalAccessEnabled && !v.email)
+    ctx.addIssue({
+      code: 'custom',
+      path: ['email'],
+      message: 'Email is required when customer portal access is enabled.',
+    });
   const normalized = v.identity.replace(/[ -]/g, '');
   if (
     v.identityType === 'CNIC'
@@ -143,6 +129,12 @@ const customerCreateBody = customerBody.extend({ email: z.email() }).superRefine
 const publicCustomer = {
   id: true,
   projectId: true,
+  project: {
+    select: {
+      name: true,
+      company: { select: { name: true, logoId: true } },
+    },
+  },
   reference: true,
   name: true,
   fatherName: true,
@@ -154,6 +146,7 @@ const publicCustomer = {
   identityLast4: true,
   identityType: true,
   communicationConsent: true,
+  portalAccessEnabled: true,
   createdAt: true,
 } satisfies Prisma.CustomerSelect;
 export function foundationRoutes(app: Express) {
@@ -411,6 +404,17 @@ export function foundationRoutes(app: Express) {
           422,
         );
         const { companyId: _requestedCompanyId, ...projectInput } = body;
+        requireState(
+          [body.plannedPlotCount, body.plannedPlotArea, body.plotAreaUnit].every(
+            (value) => value === undefined,
+          ) ||
+            [body.plannedPlotCount, body.plannedPlotArea, body.plotAreaUnit].every(
+              (value) => value !== undefined,
+            ),
+          'PLOT_PLAN_INCOMPLETE',
+          'Enter the planned plot count, total area and area unit together.',
+          422,
+        );
         const gallery = await requireGalleryImages(tx, ctx, body, 'PROJECT');
         for (const item of body.featureImages) {
           requireState(
@@ -458,6 +462,20 @@ export function foundationRoutes(app: Express) {
       transaction(async (tx) => {
         await lock(tx, 'Project', ctx.projectId);
         const current = found(await tx.project.findUnique({ where: { id: ctx.projectId } }));
+        const plannedPlotCount = body.plannedPlotCount ?? current.plannedPlotCount;
+        const plannedPlotArea = body.plannedPlotArea ?? current.plannedPlotArea;
+        const plotAreaUnit = body.plotAreaUnit ?? current.plotAreaUnit;
+        requireState(
+          [plannedPlotCount, plannedPlotArea, plotAreaUnit].every((value) => value === null) ||
+            [plannedPlotCount, plannedPlotArea, plotAreaUnit].every((value) => value !== null),
+          'PLOT_PLAN_INCOMPLETE',
+          'Enter the planned plot count, total area and area unit together.',
+          422,
+        );
+        if (plannedPlotCount !== null && plannedPlotArea !== null && plotAreaUnit !== null)
+          await requirePlotCapacity(tx, ctx.projectId, [], {
+            plan: { plannedPlotCount, plannedPlotArea, plotAreaUnit },
+          });
         if (body.currency && body.currency !== current.currency) {
           const history = await Promise.all([
             tx.unit.count({ where: { projectId: ctx.projectId } }),
@@ -512,6 +530,13 @@ export function foundationRoutes(app: Express) {
         availableProperties,
       };
     },
+  );
+  endpoint(
+    app,
+    'get',
+    '/projects/:projectId/plot-capacity',
+    { permission: 'projects.read', summary: 'Project plot count and area remaining' },
+    async (ctx) => plotCapacity(db, ctx.projectId),
   );
   endpoint(
     app,
@@ -1133,6 +1158,8 @@ export function foundationRoutes(app: Express) {
     },
     async (ctx, b) =>
       transaction(async (tx) => {
+        await lock(tx, 'Project', ctx.projectId);
+        await requirePlotCapacity(tx, ctx.projectId, [b]);
         const gallery = await requireUnitImages(tx, ctx, b);
         const unit = await tx.unit.create({ data: { ...b, ...gallery, projectId: ctx.projectId } });
         await unitState(tx, ctx, unit.id, 'AVAILABLE', 'Inventory created');
@@ -1150,6 +1177,7 @@ export function foundationRoutes(app: Express) {
     },
     async (ctx, b) =>
       transaction(async (tx) => {
+        await lock(tx, 'Project', ctx.projectId);
         const numbers = b.units.map((unit) => unit.number);
         requireState(
           new Set(numbers).size === numbers.length,
@@ -1170,6 +1198,7 @@ export function foundationRoutes(app: Express) {
             .join(', ')}. Bulk import only adds new properties.`,
           422,
         );
+        await requirePlotCapacity(tx, ctx.projectId, b.units);
         for (const u of b.units) {
           const gallery = await requireUnitImages(tx, ctx, u);
           const unit = await tx.unit.create({
@@ -1239,6 +1268,7 @@ export function foundationRoutes(app: Express) {
     },
     async (ctx, body, _q, req) =>
       transaction(async (tx) => {
+        await lock(tx, 'Project', ctx.projectId);
         const current = await scopedUnit(tx, ctx, id(req));
         requireState(
           ['AVAILABLE', 'BLOCKED'].includes(current.status),
@@ -1251,6 +1281,18 @@ export function foundationRoutes(app: Express) {
           'PROPERTY_TYPE_REQUIRED',
           'Describe the property type.',
           422,
+        );
+        await requirePlotCapacity(
+          tx,
+          ctx.projectId,
+          [
+            {
+              type: body.type ?? current.type,
+              size: body.size ?? current.size,
+              measurementUnit: body.measurementUnit ?? current.measurementUnit,
+            },
+          ],
+          { excludeUnitId: current.id },
         );
         const gallery = await requireUnitImages(
           tx,
@@ -1392,21 +1434,21 @@ export function foundationRoutes(app: Express) {
     root + '/customers',
     {
       permission: 'customers.create',
-      summary: 'Create a customer and email automatically generated portal login credentials',
+      summary: 'Create a customer with optional portal access',
       body: customerCreateBody,
       status: 201,
     },
     async (ctx, b) => {
       const { identity: rawIdentity, ...fields } = b;
       const identity = rawIdentity.replace(/[ -]/g, '').toUpperCase();
-      const portalPassword = generateCustomerPassword();
+      const portalPassword = fields.portalAccessEnabled ? generateCustomerPassword() : null;
       const email = fields.email?.trim().toLowerCase();
-      const nextHash = await passwordHash(portalPassword);
+      const nextHash = portalPassword ? await passwordHash(portalPassword) : null;
       const credentialsIssuedAt = new Date();
       return transaction(async (tx) => {
         await requireImage(tx, ctx, fields.photoId, 'CUSTOMER');
         let portalUserId: string | undefined;
-        if (nextHash) {
+        if (nextHash && email) {
           const emailUnavailable = () =>
             new AppError(
               409,
@@ -1449,20 +1491,7 @@ export function foundationRoutes(app: Express) {
         if (portalUserId) {
           if (customer.photoId) await setCustomerProfilePhoto(tx, portalUserId, customer.photoId);
           await audit(tx, ctx, 'customer.portal_account_created', customer.id);
-          await queueCredentials(tx, customer.id, portalPassword, credentialsIssuedAt);
-        } else if (customer.email) {
-          // A one-time registration confirmation is transactional, even without portal access.
-          // Keep it independent of the optional customer property-update consent.
-          const notification = await tx.notification.create({
-            data: {
-              customerId: customer.id,
-              recipient: customer.email,
-              channel: 'EMAIL',
-              title: 'Welcome to Etihad Real Estate',
-              body: `Hello ${customer.name},\n\nYour customer profile has been registered with Etihad Real Estate. Contact the property office for assistance or to request customer portal access.\n\nEtihad Real Estate`,
-            },
-          });
-          await outbox(tx, 'customer-welcome', { notificationId: notification.id });
+          await queueCredentials(tx, customer.id, portalPassword!, credentialsIssuedAt);
         }
         return customer;
       });
@@ -1653,7 +1682,7 @@ export function foundationRoutes(app: Express) {
     root + '/customers/:id',
     {
       permission: 'customers.update',
-      summary: 'Update non-identity customer contact details',
+      summary: 'Update customer contact details and portal access',
       body: customerBody.omit({ identity: true }).partial(),
     },
     async (ctx, b, _q, req) =>
@@ -1661,15 +1690,78 @@ export function foundationRoutes(app: Express) {
         const current = found(
           await tx.customer.findFirst({ where: { id: id(req), projectId: ctx.projectId } }),
         );
+        const enabled = b.portalAccessEnabled ?? current.portalAccessEnabled;
+        const email = b.email === undefined ? current.email : b.email;
+        requireState(
+          !enabled || Boolean(email?.trim()),
+          'CUSTOMER_EMAIL_REQUIRED',
+          'Email is required when customer portal access is enabled.',
+          422,
+        );
+        const changedEmail =
+          b.email !== undefined &&
+          b.email?.trim().toLowerCase() !== current.email?.trim().toLowerCase();
+        requireState(
+          !changedEmail || !current.portalUserId || !enabled,
+          'PORTAL_EMAIL_CHANGE_REQUIRES_DISABLE',
+          'Disable portal access before changing the login email, then enable it again.',
+          422,
+        );
+        if (b.portalAccessEnabled === false || (changedEmail && current.portalUserId))
+          await tx.customerInvitation.updateMany({
+            where: { customerId: current.id, usedAt: null, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
         // A portal photo is shared with the account and can originate in another
         // linked project. Keeping that existing photo must not fail contact edits.
         if (b.photoId !== current.photoId) await requireImage(tx, ctx, b.photoId, 'CUSTOMER');
         const result = await tx.customer.update({
           where: { id: id(req) },
-          data: b,
+          data: { ...b, ...(changedEmail && current.portalUserId ? { portalUserId: null } : {}) },
           select: publicCustomer,
         });
-        if (current.portalUserId && b.photoId !== undefined && b.photoId !== current.photoId)
+        if (current.portalUserId && (!enabled || changedEmail)) {
+          const remaining = await tx.customer.count({
+            where: { portalUserId: current.portalUserId, portalAccessEnabled: true },
+          });
+          if (!remaining)
+            await tx.session.updateMany({
+              where: { userId: current.portalUserId, revokedAt: null },
+              data: { revokedAt: new Date() },
+            });
+        }
+        if (enabled && (!current.portalUserId || changedEmail) && email) {
+          const existing = await tx.user.findUnique({ where: { email } });
+          requireState(
+            !existing || (existing.accountType === 'CUSTOMER' && existing.active),
+            'EMAIL_UNAVAILABLE',
+            'This email belongs to a staff or disabled account. Use another address.',
+            409,
+          );
+          if (!existing) {
+            const portalPassword = generateCustomerPassword();
+            const issuedAt = new Date();
+            const user = await tx.user.create({
+              data: {
+                name: result.name,
+                email,
+                passwordHash: await passwordHash(portalPassword),
+                accountType: 'CUSTOMER',
+                credentialsIssuedAt: issuedAt,
+              },
+            });
+            await tx.customer.update({ where: { id: result.id }, data: { portalUserId: user.id } });
+            if (result.photoId) await setCustomerProfilePhoto(tx, user.id, result.photoId);
+            await queueCredentials(tx, result.id, portalPassword, issuedAt);
+          }
+        }
+        if (
+          current.portalUserId &&
+          enabled &&
+          !changedEmail &&
+          b.photoId !== undefined &&
+          b.photoId !== current.photoId
+        )
           await setCustomerProfilePhoto(tx, current.portalUserId, b.photoId);
         await audit(tx, ctx, 'customer.updated', id(req));
         return result;

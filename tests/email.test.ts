@@ -74,6 +74,19 @@ beforeAll(async () => {
       data: { code: 'EMAIL', name: 'Email project', access: { create: { userId: staffId } } },
     })
   ).id;
+  await db.customer.create({
+    data: {
+      projectId,
+      portalUserId: customerId,
+      reference: 'LOGIN-ELIGIBLE',
+      name: 'Customer',
+      email: 'customer@test.invalid',
+      phone: '03001234567',
+      identityEncrypted: 'test',
+      identityHash: 'login-eligible',
+      identityLast4: '1234',
+    },
+  });
   for (const key of ['discounts.approve', 'bookings.approve'])
     await db.permission.create({ data: { key } });
   const role = await db.role.create({

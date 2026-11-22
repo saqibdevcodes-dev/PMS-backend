@@ -10,6 +10,9 @@ import { found, requireState } from '../../common/errors.js';
 import { audit, reference } from '../../common/operations.js';
 import { postJournal, reverseJournal, type PostingLine } from './service.js';
 import { unitState, scopedUnit, requireUncommittedUnit } from '../inventory/service.js';
+import { unitBody } from '../inventory/schema.js';
+import { requirePlotCapacity } from '../inventory/capacity.js';
+import { requireUnitImages } from '../images/service.js';
 
 const expenseItemSchema = z.object({
   id: z.string().optional(),
@@ -36,6 +39,7 @@ const body = z
     notes: z.string().trim().max(2000).default(''),
   })
   .strict();
+const createBody = body.extend({ unit: unitBody.optional() });
 const include = {
   vendor: { select: { id: true, name: true, phone: true } },
   unit: {
@@ -202,15 +206,58 @@ export function purchaseRoutes(app: Express) {
     {
       permission: 'finance.post',
       summary: 'Create a draft property acquisition for resale or development',
-      body,
+      body: createBody,
       status: 201,
     },
     async (ctx, input) =>
       transaction(async (tx) => {
         await lock(tx, 'Project', ctx.projectId);
-        let unitId = input.unitId;
+        const { unit: newUnit, ...purchaseInput } = input;
+        requireState(
+          !newUnit || !purchaseInput.unitId,
+          'PROPERTY_SELECTION_CONFLICT',
+          'Choose either an existing property or enter a new property.',
+          422,
+        );
+        let unitId = purchaseInput.unitId;
+        if (newUnit) {
+          await requirePlotCapacity(tx, ctx.projectId, [newUnit]);
+          const existing = await tx.unit.findFirst({
+            where: { projectId: ctx.projectId, number: newUnit.number },
+            select: { id: true },
+          });
+          requireState(
+            !existing,
+            'PROPERTY_ALREADY_EXISTS',
+            'A property with this number already exists in the project.',
+            422,
+          );
+          const gallery = await requireUnitImages(tx, ctx, newUnit);
+          const createdUnit = await tx.unit.create({
+            data: {
+              ...newUnit,
+              ...gallery,
+              projectId: ctx.projectId,
+              status: 'BLOCKED',
+            },
+          });
+          unitId = createdUnit.id;
+          await unitState(tx, ctx, createdUnit.id, 'BLOCKED', 'Acquisition in progress');
+        }
         if (!unitId) {
-          let unitNumber = input.title.trim();
+          const project = found(
+            await tx.project.findUnique({
+              where: { id: ctx.projectId },
+              select: { plannedPlotCount: true },
+            }),
+          );
+          requireState(
+            project.plannedPlotCount === null,
+            'PROPERTY_DETAILS_REQUIRED',
+            'Enter the property number, type and area before saving this purchase.',
+            422,
+          );
+          let unitNumber = purchaseInput.title.trim();
           const existing = await tx.unit.findFirst({
             where: { projectId: ctx.projectId, number: unitNumber },
           });
@@ -224,15 +271,15 @@ export function purchaseRoutes(app: Express) {
               type: 'PLOT',
               size: decimal('1'),
               measurementUnit: 'Unit',
-              price: input.price,
+              price: purchaseInput.price,
               status: 'BLOCKED',
-              phase: input.location || null,
+              phase: purchaseInput.location || null,
             },
           });
           unitId = createdUnit.id;
           await unitState(tx, ctx, createdUnit.id, 'BLOCKED', 'Acquisition in progress');
         }
-        const values = await validate(tx, ctx, { ...input, unitId });
+        const values = await validate(tx, ctx, { ...purchaseInput, unitId });
         const record = await tx.propertyPurchase.create({
           data: {
             ...values,
@@ -281,11 +328,16 @@ export function purchaseRoutes(app: Express) {
     root + '/:id/expenses',
     {
       permission: 'finance.post',
-      summary: 'Save itemized property expenses while the acquisition remains a draft',
+      summary: 'Edit property acquisition expenses until the sale is confirmed',
       body: z
         .object({
           expenseItems: z.array(expenseItemSchema).default([]),
+          taxes: money.optional(),
+          legalFees: money.optional(),
+          brokerage: money.optional(),
+          otherCosts: money.optional(),
           notes: z.string().trim().max(2000).optional(),
+          expectedUpdatedAt: z.iso.datetime().optional(),
         })
         .strict(),
     },
@@ -299,17 +351,36 @@ export function purchaseRoutes(app: Express) {
           }),
         );
         requireState(
-          current.status === 'DRAFT',
+          current.status !== 'VOIDED',
           'PURCHASE_EXPENSES_LOCKED',
-          'Finalized properties cannot receive additional lifecycle expenses.',
+          'Voided purchases cannot be edited.',
           422,
+        );
+        if (current.unitId) {
+          const unit = await scopedUnit(tx, ctx, current.unitId);
+          requireState(
+            unit.status !== 'SOLD' &&
+              !(await tx.booking.count({ where: { unitId: unit.id, status: 'CONFIRMED' } })),
+            'PROPERTY_SOLD',
+            'Expenses are locked once the property is sold and closed.',
+            422,
+          );
+        }
+        requireState(
+          !input.expectedUpdatedAt || current.updatedAt.toISOString() === input.expectedUpdatedAt,
+          'PURCHASE_CHANGED',
+          'The property costs changed. Refresh and review them before saving.',
+          409,
         );
 
         const previousItems = z.array(expenseItemSchema).safeParse(current.expenseItems);
         const previousExpenseTotal = previousItems.success
           ? sum(previousItems.data.map((item) => item.amount))
           : decimal(0);
-        const baseOtherCosts = decimal(current.otherCosts).minus(previousExpenseTotal);
+        const baseOtherCosts =
+          input.otherCosts === undefined
+            ? decimal(current.otherCosts).minus(previousExpenseTotal)
+            : decimal(input.otherCosts);
         requireState(
           baseOtherCosts.gte(0),
           'PURCHASE_COST_INVALID',
@@ -323,13 +394,10 @@ export function purchaseRoutes(app: Express) {
         }));
         const expenseTotal = sum(expenseItems.map((item) => item.amount));
         const otherCosts = baseOtherCosts.plus(expenseTotal);
-        const total = sum([
-          current.price,
-          current.taxes,
-          current.legalFees,
-          current.brokerage,
-          otherCosts,
-        ]);
+        const taxes = input.taxes ?? current.taxes;
+        const legalFees = input.legalFees ?? current.legalFees;
+        const brokerage = input.brokerage ?? current.brokerage;
+        const total = sum([current.price, taxes, legalFees, brokerage, otherCosts]);
         requireState(
           total.lt('10000000000000000'),
           'AMOUNT_TOO_LARGE',
@@ -337,10 +405,34 @@ export function purchaseRoutes(app: Express) {
           422,
         );
 
+        const difference = total.minus(current.total);
+        let adjustmentJournalId: string | null = null;
+        if (current.status === 'POSTED' && !difference.isZero()) {
+          const accounts = await purchaseAccounts(tx, ctx.projectId);
+          const amount = difference.abs();
+          const adjustment = await postJournal(tx, ctx, {
+            source: 'PROPERTY_PURCHASE_EXPENSE_ADJUSTMENT',
+            sourceId: current.id,
+            description: `${current.reference}: acquisition expense adjustment`,
+            lines: difference.gt(0)
+              ? [
+                  { accountId: accounts.inventory, debit: amount, credit: '0' },
+                  { accountId: accounts.other, debit: '0', credit: amount },
+                ]
+              : [
+                  { accountId: accounts.other, debit: amount, credit: '0' },
+                  { accountId: accounts.inventory, debit: '0', credit: amount },
+                ],
+          });
+          adjustmentJournalId = adjustment.id;
+        }
         const result = await tx.propertyPurchase.update({
           where: { id: current.id },
           data: {
             expenseItems,
+            taxes,
+            legalFees,
+            brokerage,
             otherCosts,
             total,
             ...(input.notes === undefined ? {} : { notes: input.notes }),
@@ -351,6 +443,8 @@ export function purchaseRoutes(app: Express) {
           expenseItems: expenseItems.length,
           expenseTotal: expenseTotal.toFixed(2),
           total: result.total.toFixed(2),
+          difference: difference.toFixed(2),
+          adjustmentJournalId,
         });
         return result;
       }),
@@ -459,6 +553,17 @@ export function purchaseRoutes(app: Express) {
         if (current.status === 'VOIDED') return current;
         if (current.unitId)
           await requireUncommittedUnit(tx, await scopedUnit(tx, ctx, current.unitId));
+        const adjustments = await tx.journal.findMany({
+          where: {
+            projectId: ctx.projectId,
+            source: 'PROPERTY_PURCHASE_EXPENSE_ADJUSTMENT',
+            sourceId: current.id,
+            reversal: null,
+          },
+          orderBy: { postedAt: 'asc' },
+        });
+        for (const adjustment of adjustments)
+          await reverseJournal(tx, ctx, adjustment.id, `${current.reference}: ${input.reason}`);
         const reversal = current.journalId
           ? await reverseJournal(
               tx,
@@ -525,6 +630,18 @@ export function purchaseRoutes(app: Express) {
         } else {
           // If the property had no unitId, auto-create the Unit in db.unit
           // so it immediately appears in Properties and the Booking dropdown!
+          const project = found(
+            await tx.project.findUnique({
+              where: { id: ctx.projectId },
+              select: { plannedPlotCount: true },
+            }),
+          );
+          requireState(
+            project.plannedPlotCount === null,
+            'PROPERTY_DETAILS_REQUIRED',
+            'Link a property with its number, type and area before listing this purchase.',
+            422,
+          );
           let unitNumber = current.title.trim();
           const existing = await tx.unit.findFirst({
             where: { projectId: ctx.projectId, number: unitNumber },

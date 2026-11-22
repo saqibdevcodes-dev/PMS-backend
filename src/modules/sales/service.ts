@@ -68,6 +68,19 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
       422,
     );
     const total = basePrice.plus(unit.charges).minus(discount);
+    const sellingExpensesTotal = sum(input.sellingExpenseItems.map((item) => item.amount));
+    requireState(
+      sellingExpensesTotal.lte('9999999999999999.99'),
+      'SELLING_EXPENSES_TOO_LARGE',
+      'Selling expenses exceed the supported amount.',
+      422,
+    );
+    requireState(
+      !decimal(input.brokerageFee).gt(0) || Boolean(input.brokerName),
+      'BROKER_NAME_REQUIRED',
+      'Enter the broker name when a brokerage fee is set.',
+      422,
+    );
     const owners = input.owners ?? [{ customerId: customer.id, share: '100' }];
     requireState(
       sum(owners.map((o) => o.share)).eq(100) &&
@@ -103,6 +116,10 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
         unitId: unit.id,
         customerId: customer.id,
         dealerId: input.dealerId,
+        brokerName: input.brokerName,
+        brokerageFee: input.brokerageFee,
+        sellingExpenseItems: json(input.sellingExpenseItems),
+        sellingExpensesTotal,
         basePrice,
         charges: unit.charges,
         discount,

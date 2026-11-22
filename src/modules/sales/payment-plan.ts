@@ -17,6 +17,20 @@ export const bookingInput = paymentTerms.extend({
   customerId: z.uuid(),
   unitId: z.uuid(),
   dealerId: z.uuid().optional(),
+  brokerName: z.string().trim().min(1).max(200).optional(),
+  brokerageFee: money.default('0'),
+  sellingExpenseItems: z
+    .array(
+      z
+        .object({
+          id: z.uuid().optional(),
+          name: z.string().trim().min(1).max(200),
+          amount: positiveMoney,
+        })
+        .strict(),
+    )
+    .max(100)
+    .default([]),
   sellingPrice: positiveMoney.optional(),
   discount: money.default('0'),
   confirm: z.boolean().default(false),

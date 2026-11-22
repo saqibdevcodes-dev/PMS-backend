@@ -60,7 +60,23 @@ export function exportReportTitle(kind: string) {
 }
 
 export function exportColumns(rows: ReportRow[]): ExportColumn[] {
-  return [...new Set(rows.flatMap((row) => Object.keys(row)))]
+  const bookingReport = rows.some((row) =>
+    /^BKG-/i.test(String(row.bookingReference ?? row.reference ?? '')),
+  );
+  const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  if (bookingReport) {
+    const leading = ['propertyNumber', 'unitNumber', 'customerName'];
+    keys.sort((a, b) => {
+      const rank = (key: string) =>
+        leading.includes(key)
+          ? leading.indexOf(key)
+          : key === 'reference' || key === 'bookingReference'
+            ? leading.length
+            : leading.length + 1;
+      return rank(a) - rank(b);
+    });
+  }
+  return keys
     .map((key) => ({
       key,
       values: rows.map((row) => row[key]).filter((value) => value != null && value !== ''),

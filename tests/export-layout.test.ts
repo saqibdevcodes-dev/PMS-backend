@@ -90,6 +90,19 @@ function pdfText(bytes: Buffer) {
 }
 
 describe('light export layouts', () => {
+  it('puts property and customer before booking numbers in report exports', () => {
+    expect(
+      exportColumns([
+        {
+          reference: 'BKG-00000001',
+          date: '2026-11-20',
+          customerName: 'Hamza Shahzad',
+          propertyNumber: 'Land-78',
+          saleAmount: '100.00',
+        },
+      ]).map((column) => column.key),
+    ).toEqual(['propertyNumber', 'customerName', 'reference', 'date', 'saleAmount']);
+  });
   it('omits internal UUID identifiers and completely empty columns from public exports', async () => {
     const identifiers = {
       id: '2e76dc1b-7c21-4596-97f4-2004ff95da40',

@@ -10,7 +10,7 @@ import { businessEvent, scheduleReminders } from './events.js';
 import { decrypt } from '../common/security.js';
 import { generateArtifact } from './artifacts.js';
 import { deliverNotification, sendEmail } from '../integrations/notifications.js';
-import { ensureStorage, storage } from '../integrations/storage.js';
+import { deleteObject, ensureStorage, storage } from '../integrations/storage.js';
 import { redis } from '../integrations/redis.js';
 import { webLink } from '../common/notifications.js';
 const logger = pino();
@@ -29,15 +29,26 @@ const worker = new Worker(
     if (event.processedAt) return;
     if (event.kind === 'export' || event.kind === 'document')
       await generateArtifact(z.object({ jobId: z.uuid() }).parse(event.payload).jobId);
-    else if (event.kind === 'password-reset') {
+    else if (event.kind === 'storage-delete') {
+      const { key } = z
+        .object({
+          key: z.string().regex(/^projects\/[a-f0-9-]{36}\/documents\/[a-f0-9-]{36}\.[a-z0-9]+$/i),
+        })
+        .parse(event.payload);
+      await deleteObject(key);
+    } else if (event.kind === 'password-reset') {
       const input = z.object({ userId: z.uuid(), encryptedToken: z.string() }).parse(event.payload);
       const user = await db.user.findUniqueOrThrow({ where: { id: input.userId } });
-      await sendEmail(
-        user.email,
-        'Reset your Etihad Real Estate password',
-        `Open the password reset screen: ${webLink('/reset-password')}\n\nYour one-time reset token is ${decrypt(input.encryptedToken)}. Paste it into the Recovery token field and choose a new password. It expires in 30 minutes.\n\nIf you did not request this, you can ignore this email. Your password has not changed.`,
-        event.id,
-      );
+      if (
+        user.accountType !== 'CUSTOMER' ||
+        (await db.customer.count({ where: { portalUserId: user.id, portalAccessEnabled: true } }))
+      )
+        await sendEmail(
+          user.email,
+          'Reset your Etihad Real Estate password',
+          `Open the password reset screen: ${webLink('/reset-password')}\n\nYour one-time reset token is ${decrypt(input.encryptedToken)}. Paste it into the Recovery token field and choose a new password. It expires in 30 minutes.\n\nIf you did not request this, you can ignore this email. Your password has not changed.`,
+          event.id,
+        );
     } else if (event.kind === 'customer-credentials') {
       const input = z
         .object({ customerId: z.uuid(), encryptedPassword: z.string(), issuedAt: z.string() })

@@ -707,13 +707,13 @@ describe('customer portal with real Prisma queries and embedded PostgreSQL', () 
     expect(result.statement.notes.join(' ')).toContain('50.00');
     expect(result.statement.sections[0]!.rows).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ reference: 'B-0\nProperty U-0', ownership: 'Current' }),
-        expect.objectContaining({ reference: 'B-1\nProperty U-1', ownership: 'Previous' }),
+        expect.objectContaining({ reference: 'Property U-0\nB-0', ownership: 'Current' }),
+        expect.objectContaining({ reference: 'Property U-1\nB-1', ownership: 'Previous' }),
       ]),
     );
     expect(result.statement.sections[1]!.rows).toEqual([
       expect.objectContaining({
-        reference: 'RCPT-TEST\nB-0 / U-0',
+        reference: 'RCPT-TEST\nProperty U-0 / B-0',
         amount: '150.01',
         status: 'CLEARED',
       }),
@@ -763,7 +763,7 @@ describe('customer portal with real Prisma queries and embedded PostgreSQL', () 
       expect(result.statement.metrics.map((m) => m.amount)).toEqual(['0.00', '0.00', '0.00']);
       expect(result.statement.sections[0]!.rows).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ status: 'CANCELLED', reference: 'B-0\nProperty U-0' }),
+          expect.objectContaining({ status: 'CANCELLED', reference: 'Property U-0\nB-0' }),
         ]),
       );
     } finally {
@@ -846,7 +846,7 @@ describe('customer portal with real Prisma queries and embedded PostgreSQL', () 
     });
   });
   it('rejects expired invitations, revoked invitations, changed emails, and staff email collisions', async () => {
-    for (const kind of ['expired', 'revoked', 'changed']) {
+    for (const kind of ['expired', 'revoked', 'changed', 'disabled']) {
       const { c, row, token } = await pending(kind + '@example.invalid');
       if (kind === 'expired')
         await db.customerInvitation.update({
@@ -862,6 +862,11 @@ describe('customer portal with real Prisma queries and embedded PostgreSQL', () 
         await db.customer.update({
           where: { id: c.id },
           data: { email: 'changed-to@example.invalid' },
+        });
+      if (kind === 'disabled')
+        await db.customer.update({
+          where: { id: c.id },
+          data: { portalAccessEnabled: false },
         });
       await expect(acceptInvitation(token, pass)).rejects.toMatchObject({
         code: 'INVITATION_INVALID',
@@ -929,5 +934,28 @@ describe('customer portal with real Prisma queries and embedded PostgreSQL', () 
       (await db.customer.findUniqueOrThrow({ where: { id: customerB } })).portalUserId,
     ).toBeNull();
     expect(await db.booking.count({ where: { id: bookingB } })).toBe(1);
+  });
+  it('hides a disabled profile even when its user has another active profile', async () => {
+    const changed = await request(app)
+      .patch(`/api/v1/projects/${projectId}/customers/${customerA}`)
+      .set('Authorization', 'Bearer ' + staffToken)
+      .send({ portalAccessEnabled: false });
+    expect(changed.status, changed.text).toBe(200);
+    await db.booking.update({ where: { id: bookingA }, data: { customerId: customerA } });
+    await db.bookingOwner.create({
+      data: { bookingId: bookingA, customerId: customerA, share: '100' },
+    });
+    expect((await get('/portal/bookings')).body.data.items).toEqual([]);
+    expect(
+      (await get('/portal/profile')).body.data.items.map((item: { id: string }) => item.id),
+    ).not.toContain(customerA);
+    await db.customer.updateMany({
+      where: { portalUserId: userA },
+      data: { portalAccessEnabled: false },
+    });
+    expect((await get('/portal/profile')).status).toBe(401);
+    await expect(
+      login({ email: 'alice@example.invalid', password: pass }, 'web', randomUUID()),
+    ).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
   });
 });

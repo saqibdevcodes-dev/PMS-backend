@@ -811,6 +811,9 @@ export function accountingCompletionRoutes(app: Express) {
       );
       const acquisitionCost = purchase?.total ?? decimal(0);
       const propertyCost = acquisitionCost.plus(capitalizedCosts);
+      const sellingCosts = (booking?.brokerageFee ?? decimal(0)).plus(
+        booking?.sellingExpensesTotal ?? 0,
+      );
       return {
         property: {
           id: unit.id,
@@ -841,6 +844,10 @@ export function accountingCompletionRoutes(app: Express) {
               reference: booking.reference,
               customer: booking.customer,
               saleAmount: booking.total.toFixed(2),
+              brokerName: booking.brokerName,
+              brokerageFee: booking.brokerageFee.toFixed(2),
+              sellingExpenseItems: booking.sellingExpenseItems,
+              sellingExpensesTotal: booking.sellingExpensesTotal.toFixed(2),
               received: received.toFixed(2),
               outstanding: receivable.toFixed(2),
               payments: booking.payments,
@@ -848,10 +855,14 @@ export function accountingCompletionRoutes(app: Express) {
           : null,
         profitability: {
           propertyCost: propertyCost.toFixed(2),
-          projectedProfit: booking ? booking.total.minus(propertyCost).toFixed(2) : null,
+          sellingCosts: sellingCosts.toFixed(2),
+          totalDealCost: propertyCost.plus(sellingCosts).toFixed(2),
+          projectedProfit: booking
+            ? booking.total.minus(propertyCost).minus(sellingCosts).toFixed(2)
+            : null,
           realizedProfit:
             booking?.status === 'CONFIRMED' && received.gte(booking.total)
-              ? booking.total.minus(propertyCost).toFixed(2)
+              ? booking.total.minus(propertyCost).minus(sellingCosts).toFixed(2)
               : null,
           operatingExpenses: operatingExpenses.toFixed(2),
         },

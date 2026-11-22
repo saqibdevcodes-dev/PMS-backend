@@ -17,6 +17,11 @@ export async function verifyUserPassword(
 ): Promise<boolean> {
   const user = await db.user.findUnique({ where: { id: userId } });
   if (!user || !user.active) return false;
+  if (
+    user.accountType === 'CUSTOMER' &&
+    !(await db.customer.count({ where: { portalUserId: user.id, portalAccessEnabled: true } }))
+  )
+    return false;
   return argon2.verify(user.passwordHash, passwordAttempt).catch(() => false);
 }
 const authError = () =>
@@ -61,6 +66,11 @@ export async function login(
     await lock(tx, 'User', user.id);
     const current = found(await tx.user.findUnique({ where: { id: user.id } }));
     if (!current.active || current.passwordHash !== user.passwordHash) throw authError();
+    if (
+      current.accountType === 'CUSTOMER' &&
+      !(await tx.customer.count({ where: { portalUserId: current.id, portalAccessEnabled: true } }))
+    )
+      throw authError();
     if (!current.firstLoginAt)
       await tx.user.update({ where: { id: user.id }, data: { firstLoginAt: new Date() } });
     const session = await tx.session.create({
@@ -106,6 +116,10 @@ export async function refresh(token: string, native: boolean) {
     if (
       session.revokedAt ||
       !session.user.active ||
+      (session.user.accountType === 'CUSTOMER' &&
+        !(await tx.customer.count({
+          where: { portalUserId: session.userId, portalAccessEnabled: true },
+        }))) ||
       session.expiresAt < new Date() ||
       current.expiresAt < new Date() ||
       (session.platform !== 'web') !== native
@@ -156,6 +170,13 @@ export async function authenticate(token: string): Promise<Actor> {
     session.revokedAt ||
     session.expiresAt < new Date() ||
     !session.user.active
+  )
+    throw new AppError(401, 'SESSION_REVOKED', 'The session is no longer active.');
+  if (
+    session.user.accountType === 'CUSTOMER' &&
+    !(await db.customer.count({
+      where: { portalUserId: session.userId, portalAccessEnabled: true },
+    }))
   )
     throw new AppError(401, 'SESSION_REVOKED', 'The session is no longer active.');
   return {
@@ -210,7 +231,13 @@ export async function changePassword(ctx: Context, oldPassword: string, newPassw
 export async function forgotPassword(email: string) {
   const allowed = await throttle(`reset:${hash(email)}`, 3, 900);
   const user = await db.user.findUnique({ where: { email } });
-  if (user?.active && allowed)
+  if (
+    user?.active &&
+    allowed &&
+    (user.accountType !== 'CUSTOMER' ||
+      (await db.customer.count({ where: { portalUserId: user.id, portalAccessEnabled: true } })) >
+        0)
+  )
     await transaction(async (tx) => {
       const token = opaqueToken();
       await tx.passwordReset.create({

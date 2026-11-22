@@ -29,6 +29,12 @@ export async function resendCredentials(ctx: Context, customerId: string) {
       await tx.customer.findFirst({ where: { id: customerId, projectId: ctx.projectId } }),
     );
     requireState(
+      customer.portalAccessEnabled,
+      'PORTAL_ACCESS_DISABLED',
+      'Enable customer portal access before resending credentials.',
+      422,
+    );
+    requireState(
       customer.portalUserId,
       'CREDENTIALS_UNAVAILABLE',
       'This customer has no generated login credentials. Send a portal invitation instead.',
@@ -81,6 +87,7 @@ export async function deliverCredentials(
   // A newer resend, reset, revoked account, changed address or first login invalidates queued credentials.
   if (
     !customer ||
+    !customer.portalAccessEnabled ||
     !user?.active ||
     user.accountType !== 'CUSTOMER' ||
     user.firstLoginAt ||

@@ -49,15 +49,18 @@ import { decimal, sum } from '../src/common/money.js';
 import { createPayment } from '../src/modules/sales/service.js';
 import { salesRoutes } from '../src/modules/sales/routes.js';
 import { signedDownload, putObject } from '../src/integrations/storage.js';
-import { login } from '../src/modules/auth/service.js';
+import { login, refresh } from '../src/modules/auth/service.js';
 import { workflowRoutes } from '../src/modules/workflows/routes.js';
 import { financeRoutes } from '../src/modules/finance/routes.js';
 import { reportRoutes } from '../src/modules/reports/routes.js';
 import { transferChecks, possessionChecks, handoverReceipt } from './ownership-fixtures.js';
 import { decrypt } from '../src/common/security.js';
 import { resendCredentials, deliverCredentials } from '../src/modules/portal/credentials.js';
-vi.mock('../src/integrations/notifications.js', () => ({ sendEmail: vi.fn(async () => {}) }));
-import { sendEmail } from '../src/integrations/notifications.js';
+vi.mock('../src/integrations/notifications.js', async (original) => ({
+  ...(await original<typeof import('../src/integrations/notifications.js')>()),
+  sendEmail: vi.fn(async () => {}),
+}));
+import { deliverNotification, sendEmail } from '../src/integrations/notifications.js';
 const nationalId = () => '35202' + String(randomInt(10000000, 99999999));
 
 const app = express();
@@ -206,6 +209,70 @@ beforeAll(async () => {
   ).id;
 }, 60000);
 afterAll(closeEmbedded);
+
+describe('project plot capacity', () => {
+  it('tracks remaining plots and area and enforces both limits during property changes', async () => {
+    const created = await post('/projects').send({
+      name: 'Capacity ' + randomUUID().slice(0, 8),
+      location: 'Lahore',
+      plannedPlotCount: 2,
+      plannedPlotArea: '10',
+      plotAreaUnit: 'marla',
+    });
+    expect(created.status, created.text).toBe(201);
+    const base = `/projects/${created.body.data.id as string}`;
+    const property = (number: string, size: string, type = 'RESIDENTIAL_PLOT') => ({
+      number,
+      type,
+      size,
+      measurementUnit: 'marla',
+      price: '1000',
+      features: [],
+    });
+    const first = await post(base + '/units').send(property('P-1', '5'));
+    expect(first.status, first.text).toBe(201);
+    const tooLarge = await post(base + '/units').send(property('P-2', '6'));
+    expect(tooLarge.status, tooLarge.text).toBe(422);
+    expect(tooLarge.body.code).toBe('PLOT_AREA_EXCEEDED');
+    const wrongUnit = await post(base + '/units').send({
+      ...property('P-2', '4'),
+      measurementUnit: 'sq ft',
+    });
+    expect(wrongUnit.status, wrongUnit.text).toBe(422);
+    expect(wrongUnit.body.code).toBe('PLOT_AREA_UNIT_REQUIRED');
+    const second = await post(base + '/units').send(property('P-2', '4', 'COMMERCIAL_PLOT'));
+    expect(second.status, second.text).toBe(201);
+    const capacity = await get(base + '/plot-capacity');
+    expect(capacity.status, capacity.text).toBe(200);
+    expect(capacity.body.data).toMatchObject({
+      configured: true,
+      plannedPlotCount: 2,
+      plannedPlotArea: '10.00',
+      usedPlotCount: 2,
+      usedPlotArea: '9.00',
+      remainingPlotCount: 0,
+      remainingPlotArea: '1.00',
+    });
+    const third = await post(base + '/units').send(property('P-3', '1'));
+    expect(third.status, third.text).toBe(422);
+    expect(third.body.code).toBe('PLOT_COUNT_EXCEEDED');
+    const resized = await request(app)
+      .patch('/api/v1' + base + '/units/' + first.body.data.id)
+      .set('Authorization', 'Bearer staff')
+      .send({ size: '7' });
+    expect(resized.status, resized.text).toBe(422);
+    expect(resized.body.code).toBe('PLOT_AREA_EXCEEDED');
+    const reducedPlan = await request(app)
+      .patch('/api/v1' + base)
+      .set('Authorization', 'Bearer staff')
+      .send({ plannedPlotCount: 1 });
+    expect(reducedPlan.status, reducedPlan.text).toBe(422);
+    expect(reducedPlan.body.code).toBe('PLOT_COUNT_EXCEEDED');
+    const apartment = await post(base + '/units').send(property('A-1', '100', 'APARTMENT'));
+    expect(apartment.status, apartment.text).toBe(201);
+    expect((await get(base + '/plot-capacity')).body.data.remainingPlotCount).toBe(0);
+  });
+});
 
 describe('installment collection and committed inventory', () => {
   async function collectionFixture() {
@@ -1241,6 +1308,78 @@ describe('private record images and guided form contracts', () => {
     expect(audit.map((entry) => entry.action)).toContain('customer.portal_account_created');
     expect(JSON.stringify(audit)).not.toMatch(/Customer-Password-123|passwordHash|argon2/);
   });
+  it('keeps disabled customers email-optional and blocks old credentials and queued email', async () => {
+    const path = `/projects/${projectId}/customers`;
+    const created = await post(path).send({
+      name: 'Offline customer',
+      phone: '03001234567',
+      identity: nationalId(),
+      portalAccessEnabled: false,
+      communicationConsent: true,
+    });
+    expect(created.status, created.text).toBe(201);
+    const customerId = created.body.data.id as string;
+    const customerPath = path + '/' + customerId;
+    const saved = await db.customer.findUniqueOrThrow({ where: { id: customerId } });
+    expect(saved.email).toBeNull();
+    expect(saved.portalUserId).toBeNull();
+    expect(saved.portalAccessEnabled).toBe(false);
+    expect(await db.notification.count({ where: { customerId } })).toBe(0);
+    const queued = await db.notification.create({
+      data: {
+        customerId,
+        recipient: 'offline@example.invalid',
+        channel: 'EMAIL',
+        title: 'Queued update',
+        body: 'Should not be sent',
+      },
+    });
+    await deliverNotification(queued.id);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(
+      (await db.notificationDelivery.findFirstOrThrow({ where: { notificationId: queued.id } }))
+        .success,
+    ).toBe(false);
+    const patch = (body: object) =>
+      request(app)
+        .patch('/api/v1' + customerPath)
+        .set('Authorization', 'Bearer staff')
+        .send(body);
+    expect((await patch({ portalAccessEnabled: true })).body.code).toBe('CUSTOMER_EMAIL_REQUIRED');
+    const email = `offline-${randomUUID()}@example.invalid`;
+    const enabled = await patch({ portalAccessEnabled: true, email });
+    expect(enabled.status, enabled.text).toBe(200);
+    const linked = await db.customer.findUniqueOrThrow({ where: { id: customerId } });
+    expect(linked.portalAccessEnabled).toBe(true);
+    expect(linked.portalUserId).not.toBeNull();
+    const event = await db.outbox.findFirstOrThrow({
+      where: {
+        kind: 'customer-credentials',
+        payload: { path: ['customerId'], equals: customerId },
+      },
+    });
+    const payload = event.payload as { encryptedPassword: string; issuedAt: string };
+    const password = decrypt(payload.encryptedPassword);
+    const session = await login({ email, password }, 'web', randomUUID());
+    expect((await patch({ email: `changed-${randomUUID()}@example.invalid` })).body.code).toBe(
+      'PORTAL_EMAIL_CHANGE_REQUIRES_DISABLE',
+    );
+    const disabled = await patch({ portalAccessEnabled: false });
+    expect(disabled.status, disabled.text).toBe(200);
+    expect(
+      (await db.session.findUniqueOrThrow({ where: { id: session.sessionId } })).revokedAt,
+    ).not.toBeNull();
+    await expect(login({ email, password }, 'web', randomUUID())).rejects.toMatchObject({
+      code: 'INVALID_CREDENTIALS',
+    });
+    await expect(refresh(session.refreshToken, false)).rejects.toMatchObject({ status: 401 });
+    vi.mocked(sendEmail).mockClear();
+    await deliverCredentials(customerId, payload.encryptedPassword, payload.issuedAt, event.id);
+    expect(sendEmail).not.toHaveBeenCalled();
+    const noEmail = await patch({ portalAccessEnabled: false, email: null });
+    expect(noEmail.status, noEmail.text).toBe(200);
+    expect((await db.customer.findUniqueOrThrow({ where: { id: customerId } })).email).toBeNull();
+  });
   it('retires lead endpoints and still emails recovery assignments', async () => {
     const path = `/projects/${projectId}`;
     expect((await post(path + '/leads').send({ name: 'Legacy lead' })).status).toBe(404);
@@ -1467,7 +1606,88 @@ describe('private record images and guided form contracts', () => {
 });
 
 describe('simplified project and payment workflows', () => {
-  it('posts and reverses acquisition costs once, separates seller debt from other accruals and locks posted costs', async () => {
+  it('creates a lifecycle property with the same fields as Add property in one purchase transaction', async () => {
+    const project = await post('/projects').send({
+      name: 'Lifecycle properties',
+      location: 'Lahore',
+    });
+    expect(project.status, project.text).toBe(201);
+    const base = '/projects/' + project.body.data.id;
+    const seller = await post(base + '/vendors').send({
+      name: 'Lifecycle seller',
+      phone: '03001234567',
+      category: 'SELLER',
+    });
+    expect(seller.status, seller.text).toBe(200);
+    const number = `LC-${randomUUID().slice(0, 8)}`;
+    const input = {
+      vendorId: seller.body.data.id,
+      title: number,
+      location: 'Phase 2, Block C',
+      purchaseDate: new Date().toISOString().slice(0, 10),
+      price: '500000.00',
+      fileReference: `AGR-${number}`,
+      unit: {
+        number,
+        type: 'RESIDENTIAL_PLOT',
+        phase: 'Phase 2',
+        block: 'Block C',
+        size: '5',
+        measurementUnit: 'marla',
+        features: ['Corner plot'],
+        price: '650000.00',
+      },
+    };
+    const created = await post(base + '/property-purchases').send(input);
+    expect(created.status, created.text).toBe(201);
+    const unit = await db.unit.findUniqueOrThrow({ where: { id: created.body.data.unitId } });
+    expect(unit).toMatchObject({
+      number,
+      type: 'RESIDENTIAL_PLOT',
+      phase: 'Phase 2',
+      block: 'Block C',
+      measurementUnit: 'marla',
+      features: ['Corner plot'],
+      status: 'BLOCKED',
+    });
+    expect(unit.size.toFixed(2)).toBe('5.00');
+    expect(unit.price.toFixed(2)).toBe('650000.00');
+    const duplicate = await post(base + '/property-purchases').send(input);
+    expect(duplicate.status).toBe(422);
+    expect(await db.unit.count({ where: { projectId: project.body.data.id, number } })).toBe(1);
+    const invalidNumber = `${number}-invalid`;
+    const invalidSeller = await post(base + '/property-purchases').send({
+      ...input,
+      vendorId: randomUUID(),
+      fileReference: `AGR-${invalidNumber}`,
+      unit: { ...input.unit, number: invalidNumber },
+    });
+    expect(invalidSeller.status).toBe(404);
+    expect(
+      await db.unit.count({ where: { projectId: project.body.data.id, number: invalidNumber } }),
+    ).toBe(0);
+    const purchasePath = base + '/property-purchases/' + created.body.data.id;
+    const posted = await post(purchasePath + '/post').send({
+      expectedTotal: created.body.data.total,
+      expectedUpdatedAt: created.body.data.updatedAt,
+    });
+    expect(posted.status, posted.text).toBe(200);
+    await db.unit.update({ where: { id: unit.id }, data: { status: 'BOOKED' } });
+    const editBooked = await request(app)
+      .patch('/api/v1' + purchasePath + '/expenses')
+      .set('Authorization', 'Bearer staff')
+      .send({ expenseItems: [], taxes: '25.00' });
+    expect(editBooked.status, editBooked.text).toBe(200);
+    expect(decimal(editBooked.body.data.taxes).toFixed(2)).toBe('25.00');
+    await db.unit.update({ where: { id: unit.id }, data: { status: 'SOLD' } });
+    const editSold = await request(app)
+      .patch('/api/v1' + purchasePath + '/expenses')
+      .set('Authorization', 'Bearer staff')
+      .send({ expenseItems: [], taxes: '30.00' });
+    expect(editSold.status, editSold.text).toBe(422);
+    expect(editSold.body.code).toBe('PROPERTY_SOLD');
+  });
+  it('posts and reverses acquisition costs with balanced expense adjustments', async () => {
     const project = await post('/projects').send({ name: 'Acquisitions', location: 'Lahore' });
     const pid = project.body.data.id;
     const base = '/projects/' + pid;
@@ -1548,17 +1768,34 @@ describe('simplified project and payment workflows', () => {
     const posted = await post(url + '/post').send(confirmation);
     expect(posted.status, posted.text).toBe(200);
     expect(posted.body.data.status).toBe('POSTED');
+    const revised = await request(app)
+      .patch('/api/v1' + url + '/expenses')
+      .set('Authorization', 'Bearer staff')
+      .send({ expenseItems: [], expectedUpdatedAt: posted.body.data.updatedAt });
+    expect(revised.status, revised.text).toBe(200);
+    expect(decimal(revised.body.data.total).toFixed(2)).toBe('1015521.50');
     expect(
       (
-        await request(app)
-          .patch('/api/v1' + url + '/expenses')
-          .set('Authorization', 'Bearer staff')
-          .send({ expenseItems: [] })
-      ).body.code,
-    ).toBe('PURCHASE_EXPENSES_LOCKED');
-    expect((await post(url + '/post').send(confirmation)).body.data.journalId).toBe(
-      posted.body.data.journalId,
-    );
+        await post(url + '/post').send({
+          expectedTotal: revised.body.data.total,
+          expectedUpdatedAt: revised.body.data.updatedAt,
+        })
+      ).body.data.journalId,
+    ).toBe(posted.body.data.journalId);
+    const adjustment = await db.journal.findFirstOrThrow({
+      where: { source: 'PROPERTY_PURCHASE_EXPENSE_ADJUSTMENT', sourceId: purchase.id },
+      include: { lines: { include: { account: true } } },
+    });
+    expect(
+      adjustment.lines
+        .find((line) => line.account.code === 'SYS-ACQUISITION-ACCRUALS')
+        ?.debit.toFixed(2),
+    ).toBe('1000.00');
+    expect(
+      adjustment.lines
+        .find((line) => line.account.code === 'SYS-PROPERTY-INVENTORY')
+        ?.credit.toFixed(2),
+    ).toBe('1000.00');
     const journal = await db.journal.findUniqueOrThrow({
       where: { id: posted.body.data.journalId },
       include: { lines: { include: { account: true } } },
@@ -1598,6 +1835,7 @@ describe('simplified project and payment workflows', () => {
       include: { lines: true },
     });
     expect(reversals).toHaveLength(1);
+    expect(await db.journal.count({ where: { reversalOfId: adjustment.id } })).toBe(1);
     expect(
       sum(reversals[0]!.lines.map((l) => l.credit)).eq(sum(journal.lines.map((l) => l.debit))),
     ).toBe(true);

@@ -44,7 +44,7 @@ export async function customerStatement(ctx: Context, bookingId: string) {
       where: {
         bookingId,
         booking: ownedBookings(ctx.actor.id),
-        payer: { portalUserId: ctx.actor.id },
+        payer: { portalUserId: ctx.actor.id, portalAccessEnabled: true },
       },
       orderBy: { paidAt: 'asc' },
       take: 5001,
@@ -64,7 +64,11 @@ export async function customerStatement(ctx: Context, bookingId: string) {
     422,
   );
   const profiles = await db.customer.findMany({
-    where: { portalUserId: ctx.actor.id, projectId: booking.unit.project.id },
+    where: {
+      portalUserId: ctx.actor.id,
+      portalAccessEnabled: true,
+      projectId: booking.unit.project.id,
+    },
     select: { name: true, reference: true, email: true, phone: true },
     orderBy: { createdAt: 'asc' },
   });
@@ -76,7 +80,7 @@ export async function customerStatement(ctx: Context, bookingId: string) {
       email: profiles[0]?.email,
       phone: profiles[0]?.phone,
     },
-    reference: `${booking.reference} | Property ${booking.unit.number}\n${statementStatus(booking.status)}`,
+    reference: `Property ${booking.unit.number} | ${booking.reference}\n${statementStatus(booking.status)}`,
     generatedAt: new Date().toISOString(),
     metrics: [
       { label: 'Contract value', amount: position.total },

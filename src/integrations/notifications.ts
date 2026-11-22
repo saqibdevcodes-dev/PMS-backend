@@ -54,13 +54,29 @@ export async function deliverNotification(id: string, customerRegistration = fal
     await db.notification.findUnique({
       where: { id },
       include: {
-        user: { select: { email: true, devices: true } },
-        customer: { select: { communicationConsent: true } },
+        user: { select: { id: true, email: true, accountType: true, devices: true } },
+        customer: { select: { communicationConsent: true, portalAccessEnabled: true } },
         deliveries: true,
       },
     }),
   );
   if (notification.deliveries.some((d) => d.success)) return;
+  if (
+    notification.customer?.portalAccessEnabled === false ||
+    (notification.user?.accountType === 'CUSTOMER' &&
+      !(await db.customer.count({
+        where: { portalUserId: notification.user.id, portalAccessEnabled: true },
+      })))
+  ) {
+    await db.notificationDelivery.create({
+      data: {
+        notificationId: id,
+        success: false,
+        error: 'Customer portal access disabled; delivery skipped.',
+      },
+    });
+    return;
+  }
   // Only the internal customer-welcome outbox event sets this policy. Property updates
   // always use the default and recheck communication consent immediately before sending.
   if (customerRegistration)

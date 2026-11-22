@@ -90,7 +90,11 @@ export function imageRoutes(app: Express) {
                   ...(ctx.actor.accountType === 'CUSTOMER'
                     ? {
                         projects: {
-                          some: { customers: { some: { portalUserId: ctx.actor.id } } },
+                          some: {
+                            customers: {
+                              some: { portalUserId: ctx.actor.id, portalAccessEnabled: true },
+                            },
+                          },
                         },
                       }
                     : { members: { some: { userId: ctx.actor.id } } }),
@@ -100,7 +104,11 @@ export function imageRoutes(app: Express) {
                 where: {
                   logoId: image.id,
                   ...(ctx.actor.accountType === 'CUSTOMER'
-                    ? { customers: { some: { portalUserId: ctx.actor.id } } }
+                    ? {
+                        customers: {
+                          some: { portalUserId: ctx.actor.id, portalAccessEnabled: true },
+                        },
+                      }
                     : { access: { some: { userId: ctx.actor.id } } }),
                 },
               });
@@ -122,7 +130,7 @@ export function imageRoutes(app: Express) {
               !!(await db.user.findFirst({ where: { id: ctx.actor.id, photoId: image.id } }))
             : image.purpose === 'CUSTOMER' &&
               !!(await db.customer.findFirst({
-                where: { portalUserId: ctx.actor.id, photoId: image.id },
+                where: { portalUserId: ctx.actor.id, portalAccessEnabled: true, photoId: image.id },
               }));
         found(ownPhoto ? image : null);
         return {

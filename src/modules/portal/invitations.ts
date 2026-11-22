@@ -24,6 +24,12 @@ export async function inviteCustomer(ctx: Context, customerId: string) {
       await tx.customer.findFirst({ where: { id: customerId, projectId: ctx.projectId } }),
     );
     requireState(
+      customer.portalAccessEnabled,
+      'PORTAL_ACCESS_DISABLED',
+      'Enable customer portal access before inviting them.',
+      422,
+    );
+    requireState(
       !customer.portalUserId,
       'PORTAL_ALREADY_ACTIVE',
       'This customer already has portal access.',
@@ -101,6 +107,7 @@ export async function acceptInvitation(token: string, password: string) {
     requireState(
       !invitation.usedAt &&
         !invitation.revokedAt &&
+        invitation.customer.portalAccessEnabled &&
         invitation.expiresAt > new Date() &&
         !invitation.customer.portalUserId &&
         invitation.customer.email?.trim().toLowerCase() === invitation.email,
@@ -171,23 +178,25 @@ export async function revokeCustomer(ctx: Context, customerId: string) {
     const customer = found(
       await tx.customer.findFirst({ where: { id: customerId, projectId: ctx.projectId } }),
     );
-    await tx.customer.update({ where: { id: customerId }, data: { portalUserId: null } });
+    await tx.customer.update({
+      where: { id: customerId },
+      data: { portalUserId: null, portalAccessEnabled: false },
+    });
     await tx.customerInvitation.updateMany({
       where: { customerId, usedAt: null },
       data: { revokedAt: new Date() },
     });
     if (customer.portalUserId) {
       await lock(tx, 'User', customer.portalUserId);
-      await tx.session.updateMany({
-        where: { userId: customer.portalUserId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      await emailUser(
-        tx,
-        customer.portalUserId,
-        'Your customer portal access has changed',
-        'The property office removed portal access for one of your customer profiles and signed out your sessions. Contact the office if you need assistance.',
-      );
+      if (
+        !(await tx.customer.count({
+          where: { portalUserId: customer.portalUserId, portalAccessEnabled: true },
+        }))
+      )
+        await tx.session.updateMany({
+          where: { userId: customer.portalUserId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
     }
     await audit(tx, ctx, 'customer.portal_revoked', customerId);
     return { revoked: true };
@@ -208,6 +217,7 @@ export async function deliverInvitation(
   if (
     invite.usedAt ||
     invite.revokedAt ||
+    !invite.customer.portalAccessEnabled ||
     invite.expiresAt < new Date() ||
     invite.customer.portalUserId ||
     invite.customer.email?.trim().toLowerCase() !== invite.email

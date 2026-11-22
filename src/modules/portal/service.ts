@@ -92,7 +92,7 @@ export function projectDay(timezone: string) {
 }
 export async function dashboard(userId: string) {
   const projects = await db.project.findMany({
-    where: { customers: { some: { portalUserId: userId } } },
+    where: { customers: { some: { portalUserId: userId, portalAccessEnabled: true } } },
     select: projectSelect,
   });
   const accounts = [];
@@ -126,9 +126,9 @@ export async function dashboard(userId: string) {
     FROM "Installment" i JOIN "Booking" b ON b.id=i."bookingId"
       JOIN "Customer" c ON c.id=b."customerId" JOIN "Unit" u ON u.id=b."unitId" JOIN "Project" p ON p.id=u."projectId"
     WHERE NOT i.superseded AND b.status='CONFIRMED'
-      AND (c."portalUserId"=${userId}::uuid OR EXISTS (
+      AND ((c."portalUserId"=${userId}::uuid AND c."portalAccessEnabled") OR EXISTS (
         SELECT 1 FROM "BookingOwner" o JOIN "Customer" co ON co.id=o."customerId"
-        WHERE o."bookingId"=b.id AND o."validTo" IS NULL AND co."portalUserId"=${userId}::uuid))
+        WHERE o."bookingId"=b.id AND o."validTo" IS NULL AND co."portalUserId"=${userId}::uuid AND co."portalAccessEnabled"))
       AND i.amount > COALESCE((SELECT SUM(a.amount) FROM "PaymentAllocation" a WHERE a."installmentId"=i.id AND a."reversedAt" IS NULL),0)
     ORDER BY i."dueDate", i.id LIMIT 5`);
   return { accounts, upcoming, asOf: new Date().toISOString() };

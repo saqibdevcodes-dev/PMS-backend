@@ -57,6 +57,7 @@ export async function assignmentEmail(
 
 export async function customerUpdate(tx: Tx, customerId: string, title: string) {
   const customer = found(await tx.customer.findUnique({ where: { id: customerId } }));
+  if (!customer.portalAccessEnabled) return;
   const body = `Hello ${customer.name},\n\n${title}. Sign in to your customer portal to review the update: ${webLink('/portal/login')}\n\nEtihad Real Estate`;
   await tx.notification.create({ data: { customerId, title, body, channel: 'IN_APP' } });
   if (customer.communicationConsent && customer.email) {

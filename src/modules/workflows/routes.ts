@@ -437,7 +437,26 @@ export function workflowRoutes(app: Express) {
           select: {
             reference: true,
             customer: { select: { name: true } },
-            unit: { select: { number: true } },
+            owners: {
+              select: {
+                share: true,
+                validFrom: true,
+                validTo: true,
+                customer: { select: { name: true } },
+              },
+            },
+            unit: {
+              select: {
+                number: true,
+                project: {
+                  select: {
+                    name: true,
+                    logoId: true,
+                    company: { select: { name: true } },
+                  },
+                },
+              },
+            },
           },
         };
         return found(

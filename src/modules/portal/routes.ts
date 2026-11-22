@@ -95,7 +95,11 @@ export function portalRoutes(app: Express) {
       );
       const linked = !user.photoId
         ? await db.customer.findFirst({
-            where: { portalUserId: ctx.actor.id, photoId: { not: null } },
+            where: {
+              portalUserId: ctx.actor.id,
+              portalAccessEnabled: true,
+              photoId: { not: null },
+            },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             select: { photoId: true },
           })
@@ -136,6 +140,7 @@ export function portalRoutes(app: Express) {
           where: { id: id(req), projectId: ctx.projectId },
           select: {
             email: true,
+            portalAccessEnabled: true,
             portalUser: {
               select: { email: true, active: true, credentialsIssuedAt: true, firstLoginAt: true },
             },
@@ -150,18 +155,22 @@ export function portalRoutes(app: Express) {
       const invitation = customer.portalInvitations[0];
       return {
         email: customer.portalUser?.email ?? customer.email,
-        status: customer.portalUser
-          ? customer.portalUser.active
-            ? 'ACTIVE'
-            : 'DISABLED'
-          : invitation &&
-              !invitation.usedAt &&
-              !invitation.revokedAt &&
-              invitation.expiresAt > new Date()
-            ? 'PENDING'
-            : 'NOT_ACTIVE',
+        portalAccessEnabled: customer.portalAccessEnabled,
+        status: !customer.portalAccessEnabled
+          ? 'DISABLED'
+          : customer.portalUser
+            ? customer.portalUser.active
+              ? 'ACTIVE'
+              : 'DISABLED'
+            : invitation &&
+                !invitation.usedAt &&
+                !invitation.revokedAt &&
+                invitation.expiresAt > new Date()
+              ? 'PENDING'
+              : 'NOT_ACTIVE',
         expiresAt: invitation?.expiresAt ?? null,
         canResendCredentials: Boolean(
+          customer.portalAccessEnabled &&
           customer.portalUser?.active &&
           customer.portalUser.credentialsIssuedAt &&
           !customer.portalUser.firstLoginAt &&
@@ -207,7 +216,7 @@ export function portalRoutes(app: Express) {
     '/portal/profile',
     { ...portal, summary: 'Your linked customer profiles', query: paginationQuery },
     async (ctx, _b, q) => {
-      const where = { portalUserId: ctx.actor.id };
+      const where = { portalUserId: ctx.actor.id, portalAccessEnabled: true };
       const [items, total] = await Promise.all([
         db.customer.findMany({
           where,
@@ -313,7 +322,7 @@ export function portalRoutes(app: Express) {
     { ...portal, summary: 'Your own payment receipts on accessible bookings', query: listQuery },
     async (ctx, _b, q) => {
       const where = {
-        payer: { portalUserId: ctx.actor.id },
+        payer: { portalUserId: ctx.actor.id, portalAccessEnabled: true },
         booking: { AND: [ownedBookings(ctx.actor.id), { id: q.bookingId }] },
       };
       const [items, total] = await Promise.all([
@@ -419,6 +428,7 @@ export function portalRoutes(app: Express) {
           const customers = await tx.customer.findMany({
             where: {
               projectId: ctx.projectId,
+              portalAccessEnabled: true,
               portalUser: { active: true, accountType: 'CUSTOMER' },
               ...(doc.customerId
                 ? { id: doc.customerId }
@@ -540,7 +550,10 @@ export function portalRoutes(app: Express) {
     '/portal/notifications',
     { ...portal, summary: 'Your customer account notifications', query: paginationQuery },
     async (ctx, _b, q) => {
-      const where = { customer: { portalUserId: ctx.actor.id }, channel: 'IN_APP' };
+      const where = {
+        customer: { portalUserId: ctx.actor.id, portalAccessEnabled: true },
+        channel: 'IN_APP',
+      };
       const [items, total] = await Promise.all([
         db.notification.findMany({
           where,
@@ -560,7 +573,11 @@ export function portalRoutes(app: Express) {
     { ...portal, summary: 'Mark your customer notification read' },
     async (ctx, _b, _q, req) => {
       const result = await db.notification.updateMany({
-        where: { id: id(req), customer: { portalUserId: ctx.actor.id }, channel: 'IN_APP' },
+        where: {
+          id: id(req),
+          customer: { portalUserId: ctx.actor.id, portalAccessEnabled: true },
+          channel: 'IN_APP',
+        },
         data: { readAt: new Date() },
       });
       requireState(result.count > 0, 'NOT_FOUND', 'Notification not found.', 404);

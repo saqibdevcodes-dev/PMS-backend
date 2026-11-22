@@ -1,4 +1,4 @@
-import type { Express } from 'express';
+import type { Express, RequestHandler } from 'express';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import multer from 'multer';
@@ -18,33 +18,32 @@ import { authenticate } from '../auth/service.js';
 import { found, requireState } from '../../common/errors.js';
 import { env } from '../../config/env.js';
 import { audit, outbox, json } from '../../common/operations.js';
-import { putObject, signedDownload } from '../../integrations/storage.js';
+import { deleteObject, putObject, signedDownload } from '../../integrations/storage.js';
 const root = '/projects/:projectId';
 export function documentRoutes(app: Express) {
   // Authenticate and authorize before accepting multipart bytes.
-  app.post(
-    '/api/v1' + root + '/documents',
-    async (req, _res, next) => {
-      const actor = await authenticate(req.headers.authorization?.replace(/^Bearer /, '') ?? '');
-      requireState(
-        actor.permissions.has('documents.manage'),
-        'FORBIDDEN',
-        'Document upload permission is required.',
-        403,
-      );
-      const projectId = uuid.parse(req.params.projectId);
-      found(
-        await db.userProjectAccess.findUnique({
-          where: { userId_projectId: { userId: actor.id, projectId } },
-        }),
-      );
-      next();
-    },
-    multer({
-      storage: multer.memoryStorage(),
-      limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 5, parts: 6 },
-    }).single('file'),
-  );
+  const fileWriteGate: RequestHandler = async (req, _res, next) => {
+    const actor = await authenticate(req.headers.authorization?.replace(/^Bearer /, '') ?? '');
+    requireState(
+      actor.permissions.has('documents.manage'),
+      'FORBIDDEN',
+      'Document upload permission is required.',
+      403,
+    );
+    const projectId = uuid.parse(req.params.projectId);
+    found(
+      await db.userProjectAccess.findUnique({
+        where: { userId_projectId: { userId: actor.id, projectId } },
+      }),
+    );
+    next();
+  };
+  const fileUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 5, parts: 6 },
+  }).single('file');
+  app.post('/api/v1' + root + '/documents', fileWriteGate, fileUpload);
+  app.post('/api/v1' + root + '/documents/:id/file', fileWriteGate, fileUpload);
   endpoint(
     app,
     'post',
@@ -208,6 +207,146 @@ export function documentRoutes(app: Express) {
   );
   endpoint(
     app,
+    'patch',
+    root + '/documents/:id',
+    {
+      permission: 'documents.manage',
+      summary: 'Edit a document name',
+      body: z
+        .object({
+          name: z
+            .string()
+            .trim()
+            .min(1)
+            .max(180)
+            // eslint-disable-next-line no-control-regex
+            .regex(/^[^\\/\x00-\x1f]+$/),
+        })
+        .strict(),
+    },
+    async (ctx, b, _q, req) =>
+      transaction(async (tx) => {
+        const document = found(
+          await tx.document.findFirst({
+            where: { id: id(req), projectId: ctx.projectId },
+          }),
+        );
+        if (document.userId)
+          requireState(
+            ctx.actor.permissions.has('users.manage'),
+            'FORBIDDEN',
+            'Administrator access is required for staff documents.',
+            403,
+          );
+        if (document.customerId)
+          requireState(
+            ctx.actor.permissions.has('customers.view_sensitive'),
+            'FORBIDDEN',
+            'Sensitive customer document permission is required.',
+            403,
+          );
+        const extension = path.extname(document.name);
+        const name = b.name.toLowerCase().endsWith(extension.toLowerCase())
+          ? b.name
+          : b.name + extension;
+        const updated = await tx.document.update({ where: { id: document.id }, data: { name } });
+        await audit(tx, ctx, 'document.updated', document.id, { name });
+        return updated;
+      }),
+  );
+  endpoint(
+    app,
+    'post',
+    root + '/documents/:id/file',
+    {
+      permission: 'documents.manage',
+      summary: 'Replace an uploaded document file',
+      multipart: true,
+      body: z
+        .object({
+          name: z
+            .string()
+            .trim()
+            .min(1)
+            .max(180)
+            // eslint-disable-next-line no-control-regex
+            .regex(/^[^\\/\x00-\x1f]+$/),
+        })
+        .strict(),
+    },
+    async (ctx, b, _q, req) => {
+      const document = found(
+        await db.document.findFirst({
+          where: { id: id(req), projectId: ctx.projectId },
+        }),
+      );
+      if (document.userId)
+        requireState(
+          ctx.actor.permissions.has('users.manage'),
+          'FORBIDDEN',
+          'Administrator access is required for staff documents.',
+          403,
+        );
+      if (document.customerId)
+        requireState(
+          ctx.actor.permissions.has('customers.view_sensitive'),
+          'FORBIDDEN',
+          'Sensitive customer document permission is required.',
+          403,
+        );
+      const file = found(req.file);
+      const extension = path.extname(file.originalname).toLowerCase();
+      const mime = await documentMime(file.originalname, file.buffer);
+      if (env.MALWARE_SCAN_URL) {
+        const scan = await fetch(env.MALWARE_SCAN_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            Authorization: `Bearer ${env.PROVIDER_TOKEN ?? ''}`,
+          },
+          body: new Uint8Array(file.buffer),
+          signal: AbortSignal.timeout(30000),
+        });
+        requireState(
+          scan.ok && ((await scan.json()) as { clean?: boolean }).clean === true,
+          'FILE_SCAN_REJECTED',
+          'The uploaded file was not cleared by the scanner.',
+          422,
+        );
+      }
+      const oldExtension = path.extname(document.name);
+      const label =
+        oldExtension && b.name.toLowerCase().endsWith(oldExtension.toLowerCase())
+          ? b.name.slice(0, -oldExtension.length)
+          : b.name;
+      const name = label.toLowerCase().endsWith(extension) ? label : label + extension;
+      const key = `projects/${ctx.projectId}/documents/${randomUUID()}${extension}`;
+      await putObject(key, file.buffer, mime);
+      try {
+        return await transaction(async (tx) => {
+          const updated = await tx.document.update({
+            where: { id: document.id, key: document.key },
+            data: {
+              name,
+              key,
+              mime,
+              size: file.size,
+              sha256: createHash('sha256').update(file.buffer).digest('hex'),
+              uploadedBy: ctx.actor.id,
+            },
+          });
+          await audit(tx, ctx, 'document.replaced', document.id);
+          await outbox(tx, 'storage-delete', { key: document.key });
+          return updated;
+        });
+      } catch (error) {
+        await deleteObject(key).catch(() => undefined);
+        throw error;
+      }
+    },
+  );
+  endpoint(
+    app,
     'delete',
     root + '/documents/:id',
     { permission: 'documents.manage', summary: 'Delete a document' },
@@ -216,8 +355,23 @@ export function documentRoutes(app: Express) {
         const document = found(
           await tx.document.findFirst({ where: { id: id(req), projectId: ctx.projectId } }),
         );
+        if (document.userId)
+          requireState(
+            ctx.actor.permissions.has('users.manage'),
+            'FORBIDDEN',
+            'Administrator access is required for staff documents.',
+            403,
+          );
+        if (document.customerId)
+          requireState(
+            ctx.actor.permissions.has('customers.view_sensitive'),
+            'FORBIDDEN',
+            'Sensitive customer document permission is required.',
+            403,
+          );
         await tx.document.delete({ where: { id: document.id } });
         await audit(tx, ctx, 'document.deleted', document.id);
+        await outbox(tx, 'storage-delete', { key: document.key });
         return { deleted: true };
       }),
   );
@@ -248,6 +402,7 @@ export function documentRoutes(app: Express) {
         );
         await tx.document.delete({ where: { id: document.id } });
         await audit(tx, ctx, 'document.deleted', document.id);
+        await outbox(tx, 'storage-delete', { key: document.key });
         return { deleted: true };
       }),
   );

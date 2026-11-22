@@ -97,6 +97,22 @@ export class LocalStorage {
     }
   }
 
+  async remove(key: string) {
+    const parts = segments(key);
+    const root = await realpath(this.directory);
+    const parent = await realpath(join(root, ...parts.slice(0, -1))).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (missingPath(error)) return null;
+        throw error;
+      },
+    );
+    if (!parent) return;
+    if (!contained(root, parent)) throw new Error('Invalid upload directory');
+    await unlink(join(parent, parts.at(-1)!)).catch((error: NodeJS.ErrnoException) => {
+      if (!missingPath(error)) throw error;
+    });
+  }
+
   signedDownload(key: string, name?: string, inline = false) {
     segments(key);
     const payload = download.parse({

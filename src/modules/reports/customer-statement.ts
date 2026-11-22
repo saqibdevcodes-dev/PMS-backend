@@ -137,7 +137,7 @@ export async function customerStatementReport(
         ],
         rows: bookings.map((b) => ({
           date: b.createdAt.toISOString(),
-          reference: `${b.reference}\nProperty ${b.unit.number}`,
+          reference: `Property ${b.unit.number}\n${b.reference}`,
           ownership: b.owners.length ? 'Current' : 'Previous',
           status: b.status,
           amount: b.total.toFixed(2),
@@ -149,7 +149,7 @@ export async function customerStatementReport(
         columns: paymentColumns,
         rows: payments.map((p) => ({
           date: p.paidAt.toISOString(),
-          reference: `${p.receipt?.reference ?? 'Receipt not issued'}\n${p.booking.reference} / ${p.booking.unit.number}`,
+          reference: `${p.receipt?.reference ?? 'Receipt not issued'}\nProperty ${p.booking.unit.number} / ${p.booking.reference}`,
           method: statementStatus(p.method),
           status: p.status,
           amount: p.amount.toFixed(2),

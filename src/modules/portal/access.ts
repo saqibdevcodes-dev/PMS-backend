@@ -4,8 +4,12 @@ import type { Prisma } from '@prisma/client';
 export function ownedBookings(userId: string): Prisma.BookingWhereInput {
   return {
     OR: [
-      { customer: { portalUserId: userId } },
-      { owners: { some: { validTo: null, customer: { portalUserId: userId } } } },
+      { customer: { portalUserId: userId, portalAccessEnabled: true } },
+      {
+        owners: {
+          some: { validTo: null, customer: { portalUserId: userId, portalAccessEnabled: true } },
+        },
+      },
     ],
   };
 }
@@ -14,13 +18,13 @@ export function visibleDocuments(userId: string): Prisma.DocumentWhereInput {
     portalVisible: true,
     OR: [
       // Customer-specific documents must never become visible to a different/new booking owner.
-      { customer: { portalUserId: userId } },
+      { customer: { portalUserId: userId, portalAccessEnabled: true } },
       { customerId: null, booking: ownedBookings(userId) },
       {
         allProjectCustomers: true,
         customerId: null,
         bookingId: null,
-        project: { customers: { some: { portalUserId: userId } } },
+        project: { customers: { some: { portalUserId: userId, portalAccessEnabled: true } } },
       },
     ],
   };

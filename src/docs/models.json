@@ -799,6 +799,27 @@
           "isRequired": true
         },
         {
+          "name": "plannedPlotCount",
+          "type": "Int",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "plannedPlotArea",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "plotAreaUnit",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "reservationMinutes",
           "type": "Int",
           "kind": "scalar",
@@ -1457,6 +1478,13 @@
         },
         {
           "name": "communicationConsent",
+          "type": "Boolean",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "portalAccessEnabled",
           "type": "Boolean",
           "kind": "scalar",
           "isList": false,
@@ -2136,6 +2164,34 @@
           "kind": "scalar",
           "isList": false,
           "isRequired": false
+        },
+        {
+          "name": "brokerName",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "brokerageFee",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "sellingExpenseItems",
+          "type": "Json",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "sellingExpensesTotal",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
         },
         {
           "name": "status",

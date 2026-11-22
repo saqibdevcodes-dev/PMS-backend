@@ -2,6 +2,7 @@ import {
   S3Client,
   GetObjectCommand,
   PutObjectCommand,
+  DeleteObjectCommand,
   HeadBucketCommand,
   CreateBucketCommand,
 } from '@aws-sdk/client-s3';
@@ -56,6 +57,10 @@ export async function putObject(key: string, body: Buffer, mime: string) {
   await s3!.send(
     new PutObjectCommand({ Bucket: env.S3_BUCKET, Key: key, Body: body, ContentType: mime }),
   );
+}
+export async function deleteObject(key: string) {
+  if (local) return local.remove(key);
+  await s3!.send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: key }));
 }
 // Server-side document generation reads trusted storage keys, never arbitrary image URLs.
 export async function readObject(key: string, maxBytes = 5 * 1024 * 1024): Promise<Buffer> {

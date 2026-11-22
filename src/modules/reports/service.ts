@@ -165,6 +165,14 @@ async function queryReport(
           propertyNumber: booking.unit.number,
           propertyType: booking.unit.type,
           saleAmount: booking.total.toFixed(2),
+          brokerName: booking.brokerName ?? '',
+          brokerageFee: booking.brokerageFee.toFixed(2),
+          sellingExpensesTotal: booking.sellingExpensesTotal.toFixed(2),
+          sellingExpenseDetails: Array.isArray(booking.sellingExpenseItems)
+            ? (booking.sellingExpenseItems as Array<{ name: string; amount: string }>)
+                .map((item) => `${item.name}: ${item.amount}`)
+                .join('; ')
+            : '',
           received: received.toFixed(2),
           outstanding: outstanding.toFixed(2),
           paymentStatus: outstanding.lte(0) ? 'PAID' : received.gt(0) ? 'PARTIALLY_PAID' : 'UNPAID',
@@ -468,6 +476,9 @@ async function queryReport(
                   id: true,
                   reference: true,
                   total: true,
+                  brokerageFee: true,
+                  sellingExpenseItems: true,
+                  sellingExpensesTotal: true,
                   status: true,
                   createdAt: true,
                   customer: { select: { id: true, name: true, phone: true } },
@@ -490,8 +501,11 @@ async function queryReport(
         const booking = p.unit?.bookings?.[0];
         const extraExpenses = p.total.minus(p.price);
         const { salePrice, netProfit, projectedProfit } = dealPosition(p.total, booking);
+        const profitCost = p.total
+          .plus(booking?.brokerageFee ?? 0)
+          .plus(booking?.sellingExpensesTotal ?? 0);
         const profitMargin =
-          netProfit && p.total.gt(0) ? netProfit.div(p.total).mul(100).toFixed(1) : null;
+          netProfit && profitCost.gt(0) ? netProfit.div(profitCost).mul(100).toFixed(1) : null;
         const collected = booking
           ? sum(booking.payments.map((pm) => pm.amount)).toFixed(2)
           : '0.00';
@@ -513,6 +527,14 @@ async function queryReport(
           otherCosts: p.otherCosts.toFixed(2),
           totalExpenses: extraExpenses.toFixed(2),
           totalCost: p.total.toFixed(2),
+          totalDealCost: profitCost.toFixed(2),
+          sellingBrokerage: booking?.brokerageFee.toFixed(2) ?? '0.00',
+          sellingExpensesTotal: booking?.sellingExpensesTotal.toFixed(2) ?? '0.00',
+          sellingExpenseDetails: Array.isArray(booking?.sellingExpenseItems)
+            ? (booking.sellingExpenseItems as Array<{ name: string; amount: string }>)
+                .map((item) => `${item.name}: ${item.amount}`)
+                .join('; ')
+            : '',
           unitNumber: p.unit?.number ?? '',
           unitType: p.unit?.type ?? '',
           unitPhase: p.unit?.phase ?? '',
@@ -747,7 +769,13 @@ async function queryReport(
           include: {
             cancellation: {
               select: {
-                booking: { select: { reference: true, customer: { select: { name: true } } } },
+                booking: {
+                  select: {
+                    reference: true,
+                    customer: { select: { name: true } },
+                    unit: { select: { number: true } },
+                  },
+                },
               },
             },
           },
@@ -756,6 +784,7 @@ async function queryReport(
       ).map((r) => ({
         ...flat(r),
         bookingReference: r.cancellation.booking.reference,
+        propertyNumber: r.cancellation.booking.unit.number,
         customerName: r.cancellation.booking.customer.name,
       }));
     case 'ndcs':
@@ -792,7 +821,10 @@ async function queryReport(
         .map((purchase) => {
           const booking = purchase.unit?.bookings[0];
           if (!booking) return null;
-          const cost = purchase.total.plus(sum(purchase.expenses.map((expense) => expense.amount)));
+          const cost = purchase.total
+            .plus(sum(purchase.expenses.map((expense) => expense.amount)))
+            .plus(booking.brokerageFee)
+            .plus(booking.sellingExpensesTotal);
           const received = sum(booking.payments.map((payment) => payment.amount));
           return {
             purchaseReference: purchase.reference,
@@ -1157,10 +1189,21 @@ export async function report(projectId: string, q: ReportQuery, limit = 1000) {
     const totalBuy = sum(rows.map((r) => String(r.buyPrice || 0)));
     const totalExp = sum(rows.map((r) => String(r.totalExpenses || 0)));
     const totalCost = sum(rows.map((r) => String(r.totalCost || 0)));
+    const totalSellingCosts = sum(
+      rows.map((r) =>
+        decimal(String(r.sellingBrokerage ?? '0')).plus(String(r.sellingExpensesTotal ?? '0')),
+      ),
+    );
     const soldRows = rows.filter((r) => Boolean(r.salePrice));
     const totalSales = sum(soldRows.map((r) => String(r.salePrice)));
     const soldCost = sum(
-      soldRows.filter((r) => r.netProfit !== null).map((r) => String(r.totalCost)),
+      soldRows
+        .filter((r) => r.netProfit !== null)
+        .map((r) =>
+          decimal(String(r.totalCost))
+            .plus(String(r.sellingBrokerage ?? '0'))
+            .plus(String(r.sellingExpensesTotal ?? '0')),
+        ),
     );
     const netProfit = sum(soldRows.map((r) => String(r.netProfit || '0')));
     const avgMargin = soldCost.gt(0) ? netProfit.div(soldCost).mul(100).toFixed(1) : '0.0';
@@ -1172,6 +1215,7 @@ export async function report(projectId: string, q: ReportQuery, limit = 1000) {
       totalBuyPrice: totalBuy.toFixed(2),
       totalExpenses: totalExp.toFixed(2),
       totalInvestedCost: totalCost.toFixed(2),
+      totalSellingCosts: totalSellingCosts.toFixed(2),
       totalSalesRevenue: totalSales.toFixed(2),
       totalNetProfit: netProfit.toFixed(2),
       averageMarginPercent: avgMargin,
@@ -1213,6 +1257,9 @@ export async function dealsProfitability(projectId: string) {
                 id: true,
                 reference: true,
                 total: true,
+                brokerageFee: true,
+                sellingExpenseItems: true,
+                sellingExpensesTotal: true,
                 status: true,
                 createdAt: true,
                 customer: { select: { id: true, name: true, phone: true } },
@@ -1235,8 +1282,11 @@ export async function dealsProfitability(projectId: string) {
       const booking = p.unit?.bookings?.[0];
       const extraExpenses = p.total.minus(p.price);
       const { salePrice, netProfit, projectedProfit } = dealPosition(p.total, booking);
+      const profitCost = p.total
+        .plus(booking?.brokerageFee ?? 0)
+        .plus(booking?.sellingExpensesTotal ?? 0);
       const profitMarginPercent =
-        netProfit && p.total.gt(0) ? netProfit.div(p.total).mul(100).toFixed(1) : null;
+        netProfit && profitCost.gt(0) ? netProfit.div(profitCost).mul(100).toFixed(1) : null;
       const collectedAmount = booking
         ? sum(booking.payments.map((pm) => pm.amount)).toFixed(2)
         : '0.00';
@@ -1282,6 +1332,18 @@ export async function dealsProfitability(projectId: string) {
           total: extraExpenses.toFixed(2),
         },
         totalCost: p.total.toFixed(2),
+        totalDealCost: profitCost.toFixed(2),
+        sellingBrokerage: booking?.brokerageFee.toFixed(2) ?? '0.00',
+        sellingExpenses: {
+          total: booking?.sellingExpensesTotal.toFixed(2) ?? '0.00',
+          items: Array.isArray(booking?.sellingExpenseItems)
+            ? (booking.sellingExpenseItems as Array<{
+                id?: string;
+                name: string;
+                amount: string;
+              }>)
+            : [],
+        },
         unit: p.unit
           ? {
               id: p.unit.id,
@@ -1316,9 +1378,16 @@ export async function dealsProfitability(projectId: string) {
     const totalBuy = sum(deals.map((d) => d.buyPrice));
     const totalExp = sum(deals.map((d) => d.expenses.total));
     const totalCost = sum(deals.map((d) => d.totalCost));
+    const totalSellingCosts = sum(
+      deals.map((d) => decimal(d.sellingBrokerage).plus(d.sellingExpenses.total)),
+    );
     const soldDeals = deals.filter((d) => d.salePrice !== null);
     const totalSales = sum(soldDeals.map((d) => d.salePrice!));
-    const soldCost = sum(soldDeals.filter((d) => d.netProfit !== null).map((d) => d.totalCost));
+    const soldCost = sum(
+      soldDeals
+        .filter((d) => d.netProfit !== null)
+        .map((d) => decimal(d.totalCost).plus(d.sellingBrokerage).plus(d.sellingExpenses.total)),
+    );
     const totalProfit = sum(soldDeals.map((d) => d.netProfit ?? '0'));
     const avgMargin = soldCost.gt(0) ? totalProfit.div(soldCost).mul(100).toFixed(1) : '0.0';
 
@@ -1331,6 +1400,7 @@ export async function dealsProfitability(projectId: string) {
         totalBuyPrice: totalBuy.toFixed(2),
         totalExpenses: totalExp.toFixed(2),
         totalInvestedCost: totalCost.toFixed(2),
+        totalSellingCosts: totalSellingCosts.toFixed(2),
         totalSalesRevenue: totalSales.toFixed(2),
         totalRealizedProfit: totalProfit.toFixed(2),
         averageMarginPercent: avgMargin,

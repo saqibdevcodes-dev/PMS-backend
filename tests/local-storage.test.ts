@@ -160,5 +160,18 @@ describe('local uploads and private downloads', () => {
       .get(downloadPath(storage.signedDownload('images/private.png')))
       .expect(403);
     expect(await readdir(outside)).toEqual(['private.png']);
+    await expect(storage.remove('images/private.png')).rejects.toThrow('Invalid upload directory');
+    expect(await readdir(outside)).toEqual(['private.png']);
+  });
+
+  it('removes a document so existing signed links can no longer download it', async () => {
+    const key =
+      'projects/11111111-1111-1111-1111-111111111111/documents/22222222-2222-2222-2222-222222222222.png';
+    await storage.put(key, png);
+    const link = storage.signedDownload(key);
+    await request(appFor(storage)).get(downloadPath(link)).expect(200);
+    await storage.remove(key);
+    await request(appFor(storage)).get(downloadPath(link)).expect(404);
+    await storage.remove(key);
   });
 });

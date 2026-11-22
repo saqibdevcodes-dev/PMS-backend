@@ -8,13 +8,16 @@ export function dealPosition(
   booking?: {
     status: string;
     total: Prisma.Decimal;
+    brokerageFee: Prisma.Decimal;
+    sellingExpensesTotal: Prisma.Decimal;
     payments: { amount: Prisma.Decimal }[];
   },
 ) {
   const collected = sum(booking?.payments.map((p) => p.amount) ?? []);
   const salePrice = booking?.status === 'CONFIRMED' ? booking.total : null;
-  const projectedProfit = booking ? booking.total.minus(cost) : null;
-  const netProfit = salePrice && collected.gte(salePrice) ? salePrice.minus(cost) : null;
+  const saleCost = cost.plus(booking?.brokerageFee ?? 0).plus(booking?.sellingExpensesTotal ?? 0);
+  const projectedProfit = booking ? booking.total.minus(saleCost) : null;
+  const netProfit = salePrice && collected.gte(salePrice) ? salePrice.minus(saleCost) : null;
   return { collected, salePrice, projectedProfit, netProfit };
 }
 

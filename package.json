@@ -7,6 +7,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "prepare": "husky",
+    "verify:precommit": "npm run db:generate && npm run typecheck && npm run lint && npm run format:check && npm run test:unit && npm test",
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/server.js",
@@ -70,6 +72,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "eslint": "^10.11.0",
+    "husky": "^9.1.7",
     "prettier": "^3.9.8",
     "prisma": "^7.10.0",
     "supertest": "^7.2.2",
@@ -79,6 +82,7 @@
     "vitest": "^5.0.1"
   },
   "overrides": {
+    "effect": "3.22.1",
     "minimatch": "11.0.2",
     "glob": "14.0.3",
     "fstream": {

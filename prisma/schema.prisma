@@ -233,6 +233,9 @@ model Project {
   name                String
   currency            String                @default("PKR")
   timezone            String                @default("Asia/Karachi")
+  plannedPlotCount    Int?
+  plannedPlotArea     Decimal?              @db.Decimal(14, 2)
+  plotAreaUnit        String?
   reservationMinutes  Int                   @default(60)
   downPaymentPercent  Decimal               @default(20) @db.Decimal(5, 2)
   graceDays           Int                   @default(0)
@@ -346,6 +349,7 @@ model Customer {
   identityHash         String
   identityLast4        String
   communicationConsent Boolean              @default(false)
+  portalAccessEnabled  Boolean              @default(true)
   createdAt            DateTime             @default(now())
   updatedAt            DateTime             @updatedAt
   project              Project              @relation(fields: [projectId], references: [id], onDelete: Restrict)
@@ -476,6 +480,10 @@ model Booking {
   reservationId   String?             @unique @db.Uuid
   planVersionId   String?             @db.Uuid
   dealerId        String?             @db.Uuid
+  brokerName      String?
+  brokerageFee    Decimal             @default(0) @db.Decimal(18, 2)
+  sellingExpenseItems Json             @default("[]")
+  sellingExpensesTotal Decimal          @default(0) @db.Decimal(18, 2)
   status          BookingStatus       @default(DRAFT)
   basePrice       Decimal             @db.Decimal(18, 2)
   charges         Decimal             @db.Decimal(18, 2)

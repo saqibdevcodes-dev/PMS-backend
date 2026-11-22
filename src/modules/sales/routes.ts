@@ -157,6 +157,7 @@ export function salesRoutes(app: Express) {
                 { customer: { fatherName: { contains: q.search, mode: 'insensitive' } } },
                 { customer: { phone: { contains: q.search } } },
                 { customer: { reference: { contains: q.search, mode: 'insensitive' } } },
+                { brokerName: { contains: q.search, mode: 'insensitive' } },
                 { unit: { number: { contains: q.search, mode: 'insensitive' } } },
               ],
             }
@@ -460,6 +461,27 @@ export function salesRoutes(app: Express) {
       body: z.object({ reason: z.string().min(3).max(1000) }).strict(),
     },
     async (ctx, b, _q, req) => sales.reversePayment(ctx, id(req), b.reason),
+  );
+  endpoint(
+    app,
+    'get',
+    root + '/installments/:id/receipts',
+    { permission: 'payments.read', summary: 'Receipts for a scheduled installment' },
+    async (ctx, _b, _q, req) =>
+      db.paymentAllocation.findMany({
+        where: {
+          installmentId: id(req),
+          reversedAt: null,
+          installment: { booking: { unit: { projectId: ctx.projectId } } },
+          payment: { status: 'CLEARED', receipt: { isNot: null } },
+        },
+        select: {
+          id: true,
+          amount: true,
+          payment: { select: { paidAt: true, receipt: { select: { id: true, reference: true } } } },
+        },
+        orderBy: { payment: { paidAt: 'asc' } },
+      }),
   );
   endpoint(
     app,

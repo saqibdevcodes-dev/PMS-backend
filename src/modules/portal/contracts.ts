@@ -47,7 +47,12 @@ export function portalContract(path: string, method: string): z.ZodType | undefi
   if (path.endsWith('/portal'))
     return method === 'delete'
       ? z.object({ revoked: z.boolean() })
-      : z.object({ status: text, email: nullable, expiresAt: nullable });
+      : z.object({
+          status: text,
+          email: nullable,
+          expiresAt: nullable,
+          portalAccessEnabled: z.boolean(),
+        });
   if (path.endsWith('/portal-visibility')) return z.object({ updated: z.boolean() });
   if (!path.startsWith('/portal/')) return undefined;
   if (path.endsWith('/download')) return z.object({ url: text, expiresIn: z.number() });

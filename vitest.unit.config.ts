@@ -15,6 +15,7 @@ export default defineConfig({
       'tests/export-layout.test.ts',
       'tests/dependency-compatibility.test.ts',
       'tests/email.test.ts',
+      'tests/customer-pass.test.ts',
     ],
     testTimeout: 20000,
     setupFiles: ['tests/unit-env.ts'],
