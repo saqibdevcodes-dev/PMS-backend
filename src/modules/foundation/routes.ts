@@ -20,7 +20,7 @@ import {
 import { defaultAccounts } from '../finance/service.js';
 import { scopedUnit, unitState } from '../inventory/service.js';
 import { unitBody, unitFields } from '../inventory/schema.js';
-import { plotCapacity, requirePlotCapacity } from '../inventory/capacity.js';
+import { isPlot, plotCapacity, requirePlotCapacity } from '../inventory/capacity.js';
 import { emailUser, welcomeUser, webLink } from '../../common/notifications.js';
 import { setCustomerProfilePhoto } from '../portal/profile-photo.js';
 import { generateCustomerPassword, queueCredentials } from '../portal/credentials.js';
@@ -475,6 +475,9 @@ export function foundationRoutes(app: Express) {
         if (plannedPlotCount !== null && plannedPlotArea !== null && plotAreaUnit !== null)
           await requirePlotCapacity(tx, ctx.projectId, [], {
             plan: { plannedPlotCount, plannedPlotArea, plotAreaUnit },
+            // Legacy or mixed-unit plots must be corrected individually. Saving
+            // the project must not relabel their areas or prevent that repair.
+            allowUnmatchedPlots: true,
           });
         if (body.currency && body.currency !== current.currency) {
           const history = await Promise.all([
@@ -1292,7 +1295,12 @@ export function foundationRoutes(app: Express) {
               measurementUnit: body.measurementUnit ?? current.measurementUnit,
             },
           ],
-          { excludeUnitId: current.id },
+          {
+            excludeUnitId: current.id,
+            // Allow one plot to be corrected even when other plots still need
+            // attention. Candidate units and known count/area limits still apply.
+            allowUnmatchedPlots: isPlot(current.type),
+          },
         );
         const gallery = await requireUnitImages(
           tx,
