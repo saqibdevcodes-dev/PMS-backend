@@ -13,7 +13,7 @@ type Plan = {
   plotAreaUnit: string | null;
 };
 
-export async function plotCapacity(
+async function calculatePlotCapacity(
   tx: Tx,
   projectId: string,
   options: { plan?: Plan; excludeUnitId?: string } = {},
@@ -37,7 +37,7 @@ export async function plotCapacity(
     .reduce((area, group) => area.plus(group._sum.size ?? 0), decimal(0));
   const configured =
     plan.plannedPlotCount !== null && plan.plannedPlotArea !== null && plan.plotAreaUnit !== null;
-  return {
+  const capacity = {
     configured,
     plannedPlotCount: plan.plannedPlotCount,
     plannedPlotArea:
@@ -53,22 +53,31 @@ export async function plotCapacity(
     unmatchedPlotCount,
     unmatchedUnits: unmatched.map((group) => group.measurementUnit),
   };
+  return { capacity, usedPlotArea };
+}
+
+export async function plotCapacity(
+  tx: Tx,
+  projectId: string,
+  options: { plan?: Plan; excludeUnitId?: string } = {},
+) {
+  return (await calculatePlotCapacity(tx, projectId, options)).capacity;
 }
 
 export async function requirePlotCapacity(
   tx: Tx,
   projectId: string,
   candidates: Plot[],
-  options: { plan?: Plan; excludeUnitId?: string } = {},
+  options: { plan?: Plan; excludeUnitId?: string; allowUnmatchedPlots?: boolean } = {},
 ) {
   const plots = candidates.filter((unit) => isPlot(unit.type));
   if (!options.plan && !plots.length) return;
-  const capacity = await plotCapacity(tx, projectId, options);
+  const { capacity, usedPlotArea } = await calculatePlotCapacity(tx, projectId, options);
   if (!capacity.configured) return;
   requireState(
-    capacity.unmatchedPlotCount === 0,
+    options.allowUnmatchedPlots || capacity.unmatchedPlotCount === 0,
     'PLOT_AREA_UNITS_MISMATCH',
-    `Existing plots use ${capacity.unmatchedUnits.join(', ')}. Set their area unit to ${capacity.plotAreaUnit} before using the project plot plan.`,
+    `${capacity.unmatchedPlotCount} existing plots use ${capacity.unmatchedUnits.join(', ')}. Edit their actual area and area unit in Properties to match ${capacity.plotAreaUnit} before adding more plots.`,
     422,
   );
   requireState(
@@ -85,9 +94,11 @@ export async function requirePlotCapacity(
   );
   const addedArea = plots.reduce((area, unit) => area.plus(unit.size), decimal(0));
   requireState(
-    decimal(capacity.usedPlotArea!).plus(addedArea).lte(capacity.plannedPlotArea!),
+    usedPlotArea.plus(addedArea).lte(capacity.plannedPlotArea!),
     'PLOT_AREA_EXCEEDED',
-    `This project has ${capacity.remainingPlotArea} ${capacity.plotAreaUnit} left.`,
+    capacity.unmatchedPlotCount
+      ? `The plots with area recorded in ${capacity.plotAreaUnit} already exceed the planned total area.`
+      : `This project has ${capacity.remainingPlotArea} ${capacity.plotAreaUnit} left.`,
     422,
   );
 }

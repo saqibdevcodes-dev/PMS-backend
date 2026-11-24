@@ -211,6 +211,103 @@ beforeAll(async () => {
 afterAll(closeEmbedded);
 
 describe('project plot capacity', () => {
+  it('saves a plan with mixed legacy units and allows plots to be corrected one at a time', async () => {
+    const created = await post('/projects').send({
+      name: 'Legacy capacity ' + randomUUID().slice(0, 8),
+      location: 'Multan',
+    });
+    expect(created.status, created.text).toBe(201);
+    const pid = created.body.data.id as string;
+    const base = `/projects/${pid}`;
+    const legacy = await db.unit.create({
+      data: {
+        projectId: pid,
+        number: 'Legacy',
+        type: 'PLOT',
+        size: '1',
+        measurementUnit: 'Unit',
+        price: '1000',
+      },
+    });
+    const mixed = await db.unit.create({
+      data: {
+        projectId: pid,
+        number: 'Mixed',
+        type: 'COMMERCIAL_PLOT',
+        size: '1200',
+        measurementUnit: 'sq ft',
+        price: '1000',
+      },
+    });
+    const property = {
+      number: 'Measured',
+      type: 'RESIDENTIAL_PLOT',
+      size: '4',
+      measurementUnit: 'marla',
+      price: '1000',
+    };
+    expect((await post(base + '/units').send(property)).status).toBe(201);
+    const apartment = await post(base + '/units').send({
+      ...property,
+      number: 'Apartment',
+      type: 'APARTMENT',
+    });
+    expect(apartment.status, apartment.text).toBe(201);
+    const patch = (path: string, body: object) =>
+      request(app)
+        .patch('/api/v1' + path)
+        .set('Authorization', 'Bearer staff')
+        .send(body);
+    const configured = await patch(base, {
+      plannedPlotCount: 4,
+      plannedPlotArea: '20',
+      plotAreaUnit: 'marla',
+    });
+    expect(configured.status, configured.text).toBe(200);
+    expect((await patch(base, { name: 'Updated legacy project' })).status).toBe(200);
+    const unchanged = await db.unit.findUniqueOrThrow({ where: { id: legacy.id } });
+    expect(unchanged.measurementUnit).toBe('Unit');
+    expect(unchanged.size.toFixed(2)).toBe('1.00');
+    expect((await get(base + '/plot-capacity')).body.data).toMatchObject({
+      unmatchedPlotCount: 2,
+      usedPlotCount: 3,
+      usedPlotArea: null,
+      remainingPlotArea: null,
+    });
+    expect((await patch(base, { plannedPlotCount: 2 })).body.code).toBe('PLOT_COUNT_EXCEEDED');
+    expect((await patch(base, { plannedPlotArea: '3' })).body.code).toBe('PLOT_AREA_EXCEEDED');
+    expect(
+      (await post(base + '/units').send({ ...property, number: 'New', size: '5' })).body.code,
+    ).toBe('PLOT_AREA_UNITS_MISMATCH');
+    expect(
+      (await patch(base + '/units/' + apartment.body.data.id, { type: 'RESIDENTIAL_PLOT' })).body
+        .code,
+    ).toBe('PLOT_AREA_UNITS_MISMATCH');
+    const firstRepair = await patch(base + '/units/' + legacy.id, {
+      type: 'RESIDENTIAL_PLOT',
+      size: '5',
+      measurementUnit: 'marla',
+    });
+    expect(firstRepair.status, firstRepair.text).toBe(200);
+    expect((await get(base + '/plot-capacity')).body.data.unmatchedPlotCount).toBe(1);
+    expect(
+      (await patch(base + '/units/' + mixed.id, { size: '16', measurementUnit: 'marla' })).body
+        .code,
+    ).toBe('PLOT_AREA_EXCEEDED');
+    const secondRepair = await patch(base + '/units/' + mixed.id, {
+      size: '6',
+      measurementUnit: 'marla',
+    });
+    expect(secondRepair.status, secondRepair.text).toBe(200);
+    expect((await get(base + '/plot-capacity')).body.data).toMatchObject({
+      unmatchedPlotCount: 0,
+      usedPlotArea: '15.00',
+      remainingPlotArea: '5.00',
+    });
+    const added = await post(base + '/units').send({ ...property, number: 'New', size: '5' });
+    expect(added.status, added.text).toBe(201);
+  });
+
   it('tracks remaining plots and area and enforces both limits during property changes', async () => {
     const created = await post('/projects').send({
       name: 'Capacity ' + randomUUID().slice(0, 8),
