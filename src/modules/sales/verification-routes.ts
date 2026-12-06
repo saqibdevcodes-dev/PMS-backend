@@ -14,7 +14,7 @@ const notFound = () => ({
 export function customerVerificationSummary(
   customer: {
     reference: string;
-    project: { name: string; code: string; company: { name: string } | null };
+    project: { name: string; code: string };
     owners: unknown[];
   },
   verifiedAt: string,
@@ -22,7 +22,6 @@ export function customerVerificationSummary(
   return {
     valid: true,
     customerCode: customer.reference,
-    companyName: customer.project.company?.name ?? customer.project.name,
     projectName: customer.project.name,
     projectCode: customer.project.code,
     status: customer.owners.length ? 'CURRENT_OWNER' : 'REGISTERED_CUSTOMER',
@@ -141,7 +140,6 @@ export function verificationRoutes(app: Express) {
             select: {
               name: true,
               code: true,
-              company: { select: { name: true } },
             },
           },
           owners: {

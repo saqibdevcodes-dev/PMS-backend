@@ -17,6 +17,27 @@ afterAll(async () => {
 });
 
 describe('generated API contract', () => {
+  it('publishes project-only models, auth claims, routes and image purposes', () => {
+    const serialized = JSON.stringify(spec);
+    for (const retired of [
+      'CompanyMemberRole',
+      'CompanyMember',
+      'Company',
+      'companyId',
+      'companyName',
+      'COMPANY_LOGO',
+      '/companies',
+    ])
+      expect(serialized).not.toContain(retired);
+    expect(spec.components.schemas.Project).toMatchObject({
+      properties: {
+        address: { type: 'string' },
+        phone: { type: 'string' },
+        email: { type: 'string' },
+        logoId: expect.anything(),
+      },
+    });
+  });
   it('exposes the built revision for production deployment verification', async () => {
     const revision = 'a'.repeat(40);
     vi.stubEnv('RELEASE_REVISION', revision);

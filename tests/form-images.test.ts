@@ -22,13 +22,17 @@ vi.mock('../src/modules/auth/service.js', async (original) => ({
       sessionId: randomUUID(),
       accountType: token === 'customer' ? 'CUSTOMER' : 'STAFF',
       permissions: new Set(
-        token === 'viewer'
-          ? ['inventory.read']
-          : token === 'creator'
-            ? ['customers.create', 'customers.update', 'customers.read']
-            : token === 'booker'
-              ? ['inventory.read', 'reservations.create', 'bookings.create']
-              : permissions,
+        token === 'form'
+          ? ['transfers.request']
+          : token === 'none'
+            ? []
+            : token === 'viewer'
+              ? ['inventory.read']
+              : token === 'creator'
+                ? ['customers.create', 'customers.update', 'customers.read']
+                : token === 'booker'
+                  ? ['inventory.read', 'reservations.create', 'bookings.create']
+                  : permissions,
       ),
     };
   },
@@ -1830,6 +1834,22 @@ describe('simplified project and payment workflows', () => {
     });
     expect(decimal(expenses.body.data.total).toFixed(2)).toBe('1016521.50');
     expect(expenses.body.data.expenseItems).toHaveLength(1);
+    for (const expenseItems of [
+      [],
+      [{ ...expenses.body.data.expenseItems[0], amount: '999.00' }],
+    ]) {
+      const rejected = await request(app)
+        .patch('/api/v1' + url + '/expenses')
+        .set('Authorization', 'Bearer staff')
+        .send({ expenseItems });
+      expect(rejected.status, rejected.text).toBe(409);
+      expect(rejected.body.code).toBe('SAVED_EXPENSES_LOCKED');
+      const draftRejected = await request(app)
+        .patch('/api/v1' + url)
+        .set('Authorization', 'Bearer staff')
+        .send({ ...input, expenseItems });
+      expect(draftRejected.status, draftRejected.text).toBe(409);
+    }
     expect(
       (await get('/projects/' + projectId + '/property-purchases/' + purchase.id)).status,
     ).toBe(404);
@@ -1868,9 +1888,15 @@ describe('simplified project and payment workflows', () => {
     const revised = await request(app)
       .patch('/api/v1' + url + '/expenses')
       .set('Authorization', 'Bearer staff')
-      .send({ expenseItems: [], expectedUpdatedAt: posted.body.data.updatedAt });
+      .send({
+        expenseItems: [
+          ...expenses.body.data.expenseItems,
+          { name: 'Additional repairs', amount: '1000.00' },
+        ],
+        expectedUpdatedAt: posted.body.data.updatedAt,
+      });
     expect(revised.status, revised.text).toBe(200);
-    expect(decimal(revised.body.data.total).toFixed(2)).toBe('1015521.50');
+    expect(decimal(revised.body.data.total).toFixed(2)).toBe('1017521.50');
     expect(
       (
         await post(url + '/post').send({
@@ -1886,12 +1912,12 @@ describe('simplified project and payment workflows', () => {
     expect(
       adjustment.lines
         .find((line) => line.account.code === 'SYS-ACQUISITION-ACCRUALS')
-        ?.debit.toFixed(2),
+        ?.credit.toFixed(2),
     ).toBe('1000.00');
     expect(
       adjustment.lines
         .find((line) => line.account.code === 'SYS-PROPERTY-INVENTORY')
-        ?.credit.toFixed(2),
+        ?.debit.toFixed(2),
     ).toBe('1000.00');
     const journal = await db.journal.findUniqueOrThrow({
       where: { id: posted.body.data.journalId },
@@ -2006,36 +2032,33 @@ describe('simplified project and payment workflows', () => {
       ).body.code,
     ).toBe('FUTURE_PURCHASE');
   });
-  it('keeps company logos independent of project galleries, scoped to company members and reusable by every project', async () => {
-    const logoId = await upload('COMPANY_LOGO');
-    const photoId = await upload('PROJECT');
+  it('keeps project logos separate from galleries and restricts reads and reuse to their project', async () => {
+    const logoId = await upload('PROJECT_LOGO'),
+      photoId = await upload('PROJECT');
     expect((await get('/images/' + logoId, 'other')).status).toBe(404);
-    const company = await post('/companies').send({
-      name: 'Branded company',
-      logoId,
-    });
-    expect(company.status, company.text).toBe(201);
-    const companyId = company.body.data.id;
     const created = await post('/projects').send({
       name: 'Branded project',
       location: 'Lahore',
-      companyId,
+      logoId,
       photoIds: [photoId],
     });
     expect(created.status, created.text).toBe(201);
     const pid = created.body.data.id;
-    const patchCompany = (body: object, token = 'staff') =>
+    const patchProject = (body: object, token = 'staff') =>
       request(app)
-        .patch('/api/v1/companies/' + companyId)
+        .patch('/api/v1/projects/' + pid)
         .set('Authorization', 'Bearer ' + token)
         .send(body);
-    expect(created.body.data).toMatchObject({ companyId, photoId, photoIds: [photoId] });
-    expect(created.body.data.logoId).toBeNull();
-    expect((await get('/projects/' + pid + '/branding', 'viewer')).body.data).toMatchObject({
+    expect(created.body.data).toMatchObject({ logoId, photoId, photoIds: [photoId] });
+    for (const token of ['viewer', 'creator', 'booker', 'form']) {
+      expect((await get('/projects/' + pid + '/branding', token)).status).toBe(200);
+      expect((await get('/images/' + logoId, token)).status).toBe(200);
+    }
+    expect((await get('/projects/' + pid + '/branding', 'none')).status).toBe(403);
+    expect((await get('/images/' + logoId, 'none')).status).toBe(403);
+    expect((await get('/projects/' + pid + '/branding')).body.data).toMatchObject({
       logoId,
       name: 'Branded project',
-      companyId,
-      companyName: 'Branded company',
     });
     expect((await get('/projects/' + pid + '/branding', 'other')).status).toBe(404);
     expect((await get('/images/' + logoId, 'customer')).status).toBe(404);
@@ -2053,15 +2076,12 @@ describe('simplified project and payment workflows', () => {
     });
     expect((await get('/images/' + logoId, 'customer')).status).toBe(200);
     await db.userProjectAccess.create({ data: { userId: otherId, projectId: pid } });
-    await db.companyMember.create({
-      data: { companyId, userId: otherId, role: 'ADMIN' },
-    });
     expect((await get('/images/' + logoId, 'other')).status).toBe(200);
-    expect((await patchCompany({ logoId }, 'other')).status).toBe(200);
-    expect((await patchCompany({ logoId: photoId })).body.code).toBe('IMAGE_SCOPE_MISMATCH');
+    expect((await patchProject({ logoId }, 'other')).status).toBe(200);
+    expect((await patchProject({ logoId: photoId })).body.code).toBe('IMAGE_SCOPE_MISMATCH');
     const foreign = await db.imageAsset.create({
       data: {
-        purpose: 'COMPANY_LOGO',
+        purpose: 'PROJECT_LOGO',
         uploadedBy: otherId,
         key: 'foreign.png',
         name: 'foreign.png',
@@ -2069,45 +2089,38 @@ describe('simplified project and payment workflows', () => {
         size: 42,
       },
     });
-    expect((await patchCompany({ logoId: foreign.id })).body.code).toBe('IMAGE_SCOPE_MISMATCH');
-    expect((await patchCompany({ logoId: await upload('COMPANY_LOGO') })).status).toBe(200);
-    expect((await get('/images/' + logoId, 'customer')).status).toBe(404);
-    const removed = await patchCompany({ logoId: null });
-    expect(removed.body.data).toMatchObject({ logoId: null });
-    expect((await patchCompany({ logoId }, 'viewer')).status).toBe(403);
-  });
-  it('isolates company, project and property access between different owners', async () => {
-    const alpha = await post('/companies').send({ name: 'Alpha Property Company' });
-    const beta = await post('/companies', 'other').send({ name: 'Beta Property Company' });
-    expect(alpha.status, alpha.text).toBe(201);
-    expect(beta.status, beta.text).toBe(201);
-
-    const alphaProject = await post('/projects').send({
-      companyId: alpha.body.data.id,
-      name: 'Alpha Project',
-      location: 'Lahore',
+    expect((await patchProject({ logoId: foreign.id })).body.code).toBe('IMAGE_SCOPE_MISMATCH');
+    const shared = await post('/projects').send({
+      name: 'Migrated shared artwork',
+      location: 'Multan',
+      logoId,
     });
-    const betaProject = await post('/projects', 'other').send({
-      companyId: beta.body.data.id,
-      name: 'Beta Project',
+    expect(shared.status, shared.text).toBe(201);
+    const changed = await upload('PROJECT_LOGO');
+    expect((await patchProject({ logoId: changed })).status).toBe(200);
+    expect(
+      (await db.project.findUniqueOrThrow({ where: { id: shared.body.data.id } })).logoId,
+    ).toBe(logoId);
+    expect((await patchProject({ logoId: null })).body.data.logoId).toBeNull();
+    expect((await patchProject({ logoId }, 'viewer')).status).toBe(403);
+    expect(
+      (await post('/images').field('purpose', 'COMPANY_LOGO').attach('file', png, 'old.png'))
+        .status,
+    ).toBe(422);
+  });
+  it('isolates project and property access between different editors', async () => {
+    const alpha = await post('/projects').send({ name: 'Alpha project', location: 'Lahore' });
+    const beta = await post('/projects', 'other').send({
+      name: 'Beta project',
       location: 'Karachi',
     });
-    expect(alphaProject.status, alphaProject.text).toBe(201);
-    expect(betaProject.status, betaProject.text).toBe(201);
-
-    const alphaCompanies = await get('/companies');
-    expect(alphaCompanies.body.data.items.map((item: { id: string }) => item.id)).toContain(
-      alpha.body.data.id,
-    );
-    expect(alphaCompanies.body.data.items.map((item: { id: string }) => item.id)).not.toContain(
-      beta.body.data.id,
-    );
-    const filteredProjects = await get('/projects?companyId=' + alpha.body.data.id);
-    expect(filteredProjects.body.data.items.map((item: { id: string }) => item.id)).toEqual([
-      alphaProject.body.data.id,
-    ]);
-    expect((await get('/companies/' + beta.body.data.id)).status).toBe(404);
-    expect((await get('/projects/' + betaProject.body.data.id)).status).toBe(404);
+    expect(alpha.status, alpha.text).toBe(201);
+    expect(beta.status, beta.text).toBe(201);
+    const list = await get('/projects');
+    const ids = list.body.data.items.map((item: { id: string }) => item.id);
+    expect(ids).toContain(alpha.body.data.id);
+    expect(ids).not.toContain(beta.body.data.id);
+    expect((await get('/projects/' + beta.body.data.id)).status).toBe(404);
   });
   it('returns ledger names and project branding for vouchers without allowing cross-project reads', async () => {
     const created = await post('/projects').send({ name: 'Voucher project', location: 'Karachi' });

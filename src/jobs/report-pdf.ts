@@ -33,7 +33,7 @@ export function pdfBuffer(
       layout: columns.length > 5 ? 'landscape' : 'portrait',
       margin: 40,
       bufferPages: true,
-      info: { Title: title, Author: branding?.name ?? 'Etihad Real Estate' },
+      info: { Title: title, Author: branding?.name ?? 'Project' },
     });
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -100,18 +100,8 @@ export function pdfBuffer(
       }
       function header(continued: boolean, band?: string) {
         doc.rect(0, 0, doc.page.width, doc.page.height).fill(color.paper!);
-        if (branding && !continued) drawDocumentBrand(doc, branding, left, 34, 140, 44);
-        else
-          text(
-            branding?.name ?? 'Etihad Real Estate',
-            left,
-            34,
-            width / 2,
-            10,
-            true,
-            'left',
-            color.blue!,
-          );
+        if (branding) drawDocumentBrand(doc, branding, left, 34, 140, continued ? 20 : 44);
+        else text('Project', left, 34, width / 2, 10, true, 'left', color.blue!);
         text(
           `Generated ${generated}`,
           left + width / 2,
@@ -280,7 +270,7 @@ export function pdfBuffer(
         doc.page.margins.bottom = 0;
         rule(doc.page.height - 39);
         text(
-          branding?.name ?? 'Etihad Real Estate',
+          branding?.name ?? 'Project',
           left,
           doc.page.height - 28,
           width - 110,

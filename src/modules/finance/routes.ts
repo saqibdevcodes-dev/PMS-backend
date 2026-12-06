@@ -327,7 +327,6 @@ export function financeRoutes(app: Express) {
                 name: true,
                 currency: true,
                 logoId: true,
-                company: { select: { logoId: true } },
               },
             },
             lines: {
@@ -348,7 +347,7 @@ export function financeRoutes(app: Express) {
           id: journal.project.id,
           name: journal.project.name,
           currency: journal.project.currency,
-          logoId: journal.project.company?.logoId ?? journal.project.logoId,
+          logoId: journal.project.logoId,
         },
       };
     },
@@ -476,11 +475,14 @@ export function financeRoutes(app: Express) {
         found(await tx.vendor.findFirst({ where: { id: id(req), projectId: ctx.projectId } }));
         requireState(
           ['SELLER', 'MULTI_ROLE'].includes(b.category) ||
-            !(await tx.propertyPurchase.count({
+            (!(await tx.propertyPurchase.count({
               where: { vendorId: id(req), status: { not: 'VOIDED' } },
-            })),
+            })) &&
+              !(await tx.project.count({
+                where: { id: ctx.projectId, defaultSellerId: id(req) },
+              }))),
           'SELLER_IN_USE',
-          'This contact has property purchases. Keep Seller or Multi-role selected.',
+          'This contact is a project seller or has property purchases. Keep Seller or Multi-role selected.',
           422,
         );
         const vendor = await tx.vendor.update({ where: { id: id(req) }, data: b });

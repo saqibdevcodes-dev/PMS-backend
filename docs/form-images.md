@@ -18,3 +18,7 @@ Regenerate API metadata with `npm run openapi`, followed by `npm run generate:ap
 `tests/form-images.test.ts` checks authentication, roles, project scope, signature/size validation, customer photo creation/replacement/removal, portal password provisioning and rollback, Other details, required payment proof, payment retry behavior and document names using in-memory PostgreSQL. The full infrastructure integration fixtures also include the new required fields.
 
 See the [frontend workflow and language guide](../../FE/docs/forms-and-languages.md) in the parent PMS workspace.
+
+## Project logos
+
+Project logos use PROJECT_LOGO and Project.logoId, separately from project photo galleries. Authorized project editors can upload, replace or clear the selected project's logo. Existing migrated artwork may be shared, but replacing one project's reference leaves the others unchanged. See [project-only operation](projects-only.md) for the required forward migration and coordinated API/worker/frontend upgrade. Preserve private upload bytes and keys.

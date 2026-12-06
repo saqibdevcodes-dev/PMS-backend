@@ -31,14 +31,13 @@ export async function customerStatementReport(
         logoId: true,
         currency: true,
         timezone: true,
-        company: { select: { logoId: true } },
       },
     }),
   );
   const project = {
     id: projectRecord.id,
     name: projectRecord.name,
-    logoId: projectRecord.company?.logoId ?? projectRecord.logoId,
+    logoId: projectRecord.logoId,
     currency: projectRecord.currency,
     timezone: projectRecord.timezone,
   };

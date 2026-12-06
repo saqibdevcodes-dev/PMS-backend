@@ -12,6 +12,17 @@ import { projectBranding, drawDocumentBrand } from '../src/jobs/project-branding
 
 beforeEach(() => vi.resetAllMocks());
 describe('project document branding', () => {
+  it('does not query removed branding and ignores non-printable artwork', async () => {
+    findProject.mockResolvedValue({
+      name: 'Project',
+      logo: { purpose: 'PROJECT_LOGO', mime: 'image/webp', key: 'webp' },
+    });
+    expect(await projectBranding('project')).toEqual({ name: 'Project' });
+    expect(readObject).not.toHaveBeenCalled();
+    expect(findProject.mock.calls[0]?.[0].select).not.toHaveProperty('company');
+    findProject.mockResolvedValue(null);
+    await expect(projectBranding('missing')).rejects.toThrow();
+  });
   it('reads only the selected project logo and safely handles missing artwork', async () => {
     findProject.mockResolvedValue({
       name: 'Garden Homes',
@@ -27,7 +38,7 @@ describe('project document branding', () => {
     readObject.mockRejectedValue(new Error('File missing'));
     expect(await projectBranding('garden')).toEqual({ name: 'Garden Homes' });
     findProject.mockResolvedValue({ name: 'Another project', logo: null });
-    expect(await projectBranding('another')).toMatchObject({ name: 'Another project' });
+    expect(await projectBranding('another')).toEqual({ name: 'Another project' });
     expect(readObject).toHaveBeenCalledTimes(2);
   });
   it('embeds PNG artwork in PDFs and prints the project name for invalid image data', async () => {

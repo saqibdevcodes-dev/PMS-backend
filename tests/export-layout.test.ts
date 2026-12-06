@@ -90,6 +90,13 @@ function pdfText(bytes: Buffer) {
 }
 
 describe('light export layouts', () => {
+  it('uses the statement project in PDF headings and footers without application branding', async () => {
+    const bytes = await statementPdf(statement);
+    const text = pdfText(bytes);
+    expect(text).toContain(statement.project.name);
+    expect(text).not.toContain('Etihad Real Estate');
+    expect(text).not.toContain('ETIHAD');
+  });
   it('puts property and customer before booking numbers in report exports', () => {
     expect(
       exportColumns([

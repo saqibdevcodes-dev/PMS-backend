@@ -72,12 +72,6 @@ enum AccountTypeScope {
   CUSTOMER
 }
 
-enum CompanyMemberRole {
-  OWNER
-  ADMIN
-  MEMBER
-}
-
 model User {
   credentialsIssuedAt DateTime?
   firstLoginAt        DateTime?
@@ -94,7 +88,6 @@ model User {
   updatedAt           DateTime              @updatedAt
   roles               UserRole[]
   projects            UserProjectAccess[]
-  companies           CompanyMember[]
   sessions            Session[]
   resets              PasswordReset[]
   devices             Device[]
@@ -140,34 +133,6 @@ model UserProjectAccess {
   project   Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
 
   @@id([userId, projectId])
-}
-
-model Company {
-  id        String          @id @default(uuid()) @db.Uuid
-  code      String          @unique
-  name      String
-  logoId    String?         @db.Uuid
-  logo      ImageAsset?     @relation("CompanyLogo", fields: [logoId], references: [id], onDelete: Restrict)
-  address   String          @default("")
-  phone     String          @default("")
-  email     String          @default("")
-  active    Boolean         @default(true)
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
-  members   CompanyMember[]
-  projects  Project[]
-}
-
-model CompanyMember {
-  companyId String            @db.Uuid
-  userId    String            @db.Uuid
-  role      CompanyMemberRole @default(MEMBER)
-  createdAt DateTime          @default(now())
-  company   Company           @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@id([companyId, userId])
-  @@index([userId])
 }
 
 model Session {
@@ -217,8 +182,9 @@ model Device {
 }
 
 model Project {
-  companyId           String?               @db.Uuid
-  company             Company?              @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  address             String                @default("")
+  phone               String                @default("")
+  email               String                @default("")
   logoId              String?               @db.Uuid
   logo                ImageAsset?           @relation("ProjectLogo", fields: [logoId], references: [id], onDelete: Restrict)
   location            String                @default("")
@@ -234,6 +200,10 @@ model Project {
   currency            String                @default("PKR")
   timezone            String                @default("Asia/Karachi")
   plannedPlotCount    Int?
+  purchasedArea       Decimal?              @db.Decimal(14, 2)
+  nonPlotAreas        Json                  @default("[]")
+  defaultSellerId     String?               @db.Uuid
+  defaultSeller       Vendor?               @relation("ProjectDefaultSeller", fields: [defaultSellerId], references: [id], onDelete: SetNull)
   plannedPlotArea     Decimal?              @db.Decimal(14, 2)
   plotAreaUnit        String?
   reservationMinutes  Int                   @default(60)
@@ -266,7 +236,6 @@ model Project {
   partners            Partner[]
   capitalTransactions CapitalTransaction[]
 
-  @@index([companyId, createdAt])
 }
 
 model ProjectSetting {
@@ -905,6 +874,7 @@ model BankReconciliation {
 }
 
 model Vendor {
+  defaultForProjects Project[] @relation("ProjectDefaultSeller")
   category         String             @default("SUPPLIER")
   email            String?
   address          String             @default("")
@@ -1201,7 +1171,6 @@ model ReferenceCounter {
 
 model ImageAsset {
   projectLogos Project[]  @relation("ProjectLogo")
-  companyLogos Company[]  @relation("CompanyLogo")
   id           String     @id @default(uuid()) @db.Uuid
   projectId    String?    @db.Uuid
   uploadedBy   String     @db.Uuid

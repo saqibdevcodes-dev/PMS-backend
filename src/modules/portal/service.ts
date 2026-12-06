@@ -7,7 +7,6 @@ import { ownedBookings } from './access.js';
 
 export const projectSelect = {
   logoId: true,
-  company: { select: { logoId: true } },
   id: true,
   name: true,
   currency: true,
@@ -103,7 +102,7 @@ export async function dashboard(userId: string) {
       projectDay(project.timezone),
     );
     accounts.push({
-      project: { ...project, logoId: project.company?.logoId ?? project.logoId },
+      project: { ...project, logoId: project.logoId },
       ...position,
     });
   }

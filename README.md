@@ -40,7 +40,7 @@ npm run db:seed:development
 This creates only four deterministic user accounts: the requested `binishaqtrader@gmail.com`
 Super Admin account, `admin.test@example.com`, `sales.test@example.com`, and
 `customer.test@example.com`. The three test accounts use `TestAccount@123`. It does not create
-companies, projects, project access, or customer profiles. Run the standard `npm run db:seed`
+projects, project access, or customer profiles. Run the standard `npm run db:seed`
 first so the required roles exist. The command resets these accounts to their documented
 passwords on every run and refuses to run when `NODE_ENV=production` unless the operator supplies
 the explicit, one-command opt-in:
@@ -80,6 +80,8 @@ Project resources use `/api/v1/projects/{projectId}/...`. Every access requires 
 Money enters and leaves the API as decimal strings. A pending cheque is not a collection. Booking confirmation requires approved terms and the cleared down payment. Posted journals cannot be edited or deleted. Operational events post to configured accounts; the default collection credit is customer advances, and booking does not recognize property revenue.
 
 ## Verification
+
+The Git pre-commit hook runs `npm run verify:precommit`: Prisma and model metadata generation, type checking, linting, formatting checks, unit tests and the production build. It does not require running PostgreSQL, Redis or Mailpit services. Run `npm test` with those services available for the full integration suite; CI requires it before building and deploying a release.
 
 ```powershell
 npm run typecheck

@@ -302,7 +302,7 @@ it('guards against unauthenticated customer financial disclosure through a custo
   expect(res.body.data.customerCode).toBe(
     (await db.customer.findUniqueOrThrow({ where: { id: customerId } })).reference,
   );
-  expect(res.body.data.companyName).toBe('Final product audit');
+  expect(res.body.data.projectName).toBe('Final product audit');
   expect(res.body.data.financial).toBeUndefined();
   expect(res.body.data.payments).toBeUndefined();
   expect(res.body.data.name).toBeUndefined();

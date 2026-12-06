@@ -34,10 +34,7 @@ export function responseSchema(path: string, method: string, hasPagination: bool
       name: str,
       email: str,
       accountType: { type: 'string', enum: ['STAFF', 'CUSTOMER'] },
-      projects: array(
-        object({ projectId: str, project: object({ companyId: { type: ['string', 'null'] } }) }),
-      ),
-      companies: array(object({ companyId: str, role: str })),
+      projects: array(object({ projectId: str })),
       permissions: array(str),
     });
   if (path.includes('/logout')) return result('loggedOut');
@@ -315,12 +312,23 @@ export function responseSchema(path: string, method: string, hasPagination: bool
     return {
       allOf: [
         ref('Project'),
-        object({ availableProperties: num, _count: object({ units: num, plans: num }) }),
+        object({
+          availableProperties: num,
+          _count: object({ units: num, plans: num }),
+          landUse: object({
+            configured: bool,
+            purchasedArea: { type: ['string', 'null'] },
+            nonPlotArea: str,
+            netPlotArea: { type: ['string', 'null'] },
+            plannedPlotArea: { type: ['string', 'null'] },
+            unallocatedArea: { type: ['string', 'null'] },
+            areaUnit: { type: ['string', 'null'] },
+            allocations: array(object({ name: str, area: str })),
+          }),
+        }),
       ],
     };
   const resources: Record<string, string> = {
-    companies: 'Company',
-    members: 'CompanyMember',
     users: 'User',
     roles: 'Role',
     projects: 'Project',

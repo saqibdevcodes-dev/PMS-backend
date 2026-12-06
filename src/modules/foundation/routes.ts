@@ -1,6 +1,6 @@
 import type { Express } from 'express';
 import { z } from 'zod';
-import { CompanyMemberRole, Prisma, UnitStatus } from '@prisma/client';
+import { Prisma, UnitStatus } from '@prisma/client';
 import { DateTime } from 'luxon';
 import { db, transaction, lock } from '../../database/client.js';
 import { endpoint, pageQuery, pagination, paged, uuid, password, id } from '../../common/http.js';
@@ -12,10 +12,10 @@ import { identityHash, encrypt, decrypt } from '../../common/security.js';
 import { passwordHash, verifyUserPassword } from '../auth/service.js';
 import { deleteBookingInTransaction } from '../sales/service.js';
 import {
-  requireCompanyLogo,
   requireImage,
   requireGalleryImages,
   requireUnitImages,
+  imageGrants,
 } from '../images/service.js';
 import { defaultAccounts } from '../finance/service.js';
 import { scopedUnit, unitState } from '../inventory/service.js';
@@ -23,6 +23,9 @@ import { unitBody, unitFields } from '../inventory/schema.js';
 import { isPlot, plotCapacity, requirePlotCapacity } from '../inventory/capacity.js';
 import { emailUser, welcomeUser, webLink } from '../../common/notifications.js';
 import { setCustomerProfilePhoto } from '../portal/profile-photo.js';
+import { projectLandUse, requireProjectLandUse } from './land-use.js';
+import { deleteProject } from './delete-project.js';
+import { throttle } from '../../integrations/redis.js';
 import { generateCustomerPassword, queueCredentials } from '../portal/credentials.js';
 import {
   customerDirectoryPage,
@@ -31,9 +34,73 @@ import {
   withUnitPortfolio,
 } from './portfolio.js';
 
+const projectSeller = z
+  .object({
+    id: uuid.optional(),
+    name: z.string().trim().min(2).max(200).optional(),
+    phone: z.string().trim().min(6).max(30).optional(),
+  })
+  .strict()
+  .refine(
+    (seller) => (seller.id ? !seller.name && !seller.phone : Boolean(seller.name && seller.phone)),
+    'Choose an existing seller or enter a new seller name and phone number.',
+  );
+const landArea = positiveMoney.refine(
+  (value) => decimal(value).lte('999999999999.99'),
+  'Land area must be at most 999999999999.99.',
+);
+
+async function configureProjectSeller(
+  tx: import('../../database/client.js').Tx,
+  ctx: import('../../common/context.js').Context,
+  projectId: string,
+  seller: z.infer<typeof projectSeller> | null | undefined,
+) {
+  if (seller === undefined) return;
+  let defaultSellerId: string | null = null;
+  if (seller) {
+    const source = seller.id
+      ? found(
+          await tx.vendor.findFirst({
+            where: {
+              id: seller.id,
+              category: { in: ['SELLER', 'MULTI_ROLE'] },
+              project: { access: { some: { userId: ctx.actor.id } } },
+            },
+          }),
+        )
+      : null;
+    // Seller ledgers remain project-scoped. Reusing a contact copies contact details only.
+    const contact =
+      source?.projectId === projectId
+        ? source
+        : await tx.vendor.create({
+            data: {
+              projectId,
+              category: 'SELLER',
+              name: source?.name ?? seller.name!,
+              phone: source?.phone ?? seller.phone!,
+              email: source?.email,
+              address: source?.address ?? '',
+            },
+          });
+    defaultSellerId = contact.id;
+  }
+  await tx.project.update({ where: { id: projectId }, data: { defaultSellerId } });
+}
+
 const projectBody = z
   .object({
-    name: z.string().min(2).max(200),
+    name: z.string().trim().min(2).max(200),
+    seller: projectSeller.nullable().optional(),
+    address: z.string().trim().max(500).default(''),
+    phone: z.string().trim().max(30).default(''),
+    email: z
+      .string()
+      .trim()
+      .pipe(z.union([z.literal(''), z.email().toLowerCase()]))
+      .default(''),
+    logoId: uuid.nullable().optional(),
     location: z.string().trim().min(2).max(300),
     description: z.string().max(4000).default(''),
     features: z.array(z.string().min(1).max(100)).max(30).default([]),
@@ -52,25 +119,23 @@ const projectBody = z
       .refine((v) => DateTime.now().setZone(v).isValid)
       .default('Asia/Karachi'),
     plannedPlotCount: z.number().int().min(1).max(1000000).optional(),
-    plannedPlotArea: positiveMoney.optional(),
+    purchasedArea: landArea.nullable().optional(),
+    nonPlotAreas: z
+      .array(
+        z
+          .object({
+            name: z.string().trim().min(2).max(100),
+            area: landArea,
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
+    plannedPlotArea: landArea.optional(),
     plotAreaUnit: z
       .enum(['marla', 'kanal', 'sq ft', 'sq yd', 'sq m', 'acre', 'hectare'])
       .optional(),
     ndcValidityDays: z.number().int().min(1).max(365).default(30),
-  })
-  .strict();
-const companyBody = z
-  .object({
-    name: z.string().trim().min(2).max(200),
-    logoId: uuid.nullable().optional(),
-    address: z.string().trim().max(500).default(''),
-    phone: z.string().trim().max(30).default(''),
-    email: z
-      .preprocess(
-        (value) => (value === '' ? '' : value),
-        z.union([z.literal(''), z.email().toLowerCase()]),
-      )
-      .default(''),
   })
   .strict();
 const phoneNumber = z
@@ -132,7 +197,7 @@ const publicCustomer = {
   project: {
     select: {
       name: true,
-      company: { select: { name: true, logoId: true } },
+      logoId: true,
     },
   },
   reference: true,
@@ -152,190 +217,95 @@ const publicCustomer = {
 export function foundationRoutes(app: Express) {
   endpoint(
     app,
-    'get',
-    '/companies',
+    'delete',
+    '/projects/:projectId',
     {
-      permission: 'projects.read',
-      summary: 'List companies assigned to the current user',
+      permission: 'users.manage',
+      summary: 'Delete a project and all its properties with the signed-in administrator password',
+      body: z
+        .object({
+          password: z.string().min(1).max(128),
+          confirmDeleteProperties: z.literal(true),
+          expectedPropertyCount: z.number().int().min(0),
+        })
+        .strict(),
+      response: z.object({
+        deleted: z.boolean(),
+        projectId: uuid,
+        deletedProperties: z.number().int(),
+      }),
+    },
+    async (ctx, body) => {
+      requireState(
+        await throttle(`project-delete:${ctx.actor.id}`, 5, 900),
+        'RATE_LIMITED',
+        'Too many deletion attempts. Try again later.',
+        429,
+      );
+      requireState(
+        await verifyUserPassword(ctx.actor.id, body.password),
+        'INVALID_PASSWORD',
+        'Incorrect administrator password.',
+        401,
+      );
+      return deleteProject(ctx, body.expectedPropertyCount);
+    },
+  );
+  endpoint(
+    app,
+    'get',
+    '/project-sellers',
+    {
+      summary: 'Seller contacts from assigned projects for project setup',
       query: pageQuery,
-    },
-    async (ctx, _b, q) => {
-      const where: Prisma.CompanyWhereInput = {
-        active: true,
-        members: { some: { userId: ctx.actor.id } },
-        ...(q.search ? { name: { contains: q.search, mode: 'insensitive' } } : {}),
-      };
-      const [items, total] = await Promise.all([
-        db.company.findMany({
-          where,
-          ...pagination(q),
-          include: {
-            members: { where: { userId: ctx.actor.id }, select: { role: true } },
-            _count: { select: { projects: true, members: true } },
-          },
-          orderBy: { createdAt: q.sort },
-        }),
-        db.company.count({ where }),
-      ]);
-      return paged(
-        items.map(({ members, ...company }) => ({
-          ...company,
-          role: members[0]?.role ?? 'MEMBER',
-        })),
-        total,
-        q,
-      );
-    },
-  );
-  endpoint(
-    app,
-    'post',
-    '/companies',
-    {
-      permission: 'projects.create',
-      summary: 'Create a company and make the current user its owner',
-      body: companyBody,
-      status: 201,
-    },
-    async (ctx, body) =>
-      transaction(async (tx) => {
-        await requireCompanyLogo(tx, ctx, body.logoId);
-        let code: string;
-        do {
-          code = await reference(tx, 'CMP');
-        } while (await tx.company.findUnique({ where: { code } }));
-        const company = await tx.company.create({
-          data: {
-            ...body,
-            code,
-            members: { create: { userId: ctx.actor.id, role: CompanyMemberRole.OWNER } },
-          },
-        });
-        await audit(tx, ctx, 'company.created', company.id);
-        return company;
-      }),
-  );
-  endpoint(
-    app,
-    'get',
-    '/companies/:companyId',
-    { permission: 'projects.read', summary: 'Get company settings and counts' },
-    async (ctx, _b, _q, req) => {
-      const company = found(
-        await db.company.findUnique({
-          where: { id: String(req.params.companyId) },
-          include: {
-            members: { where: { userId: ctx.actor.id }, select: { role: true } },
-            _count: { select: { projects: true, members: true } },
-          },
-        }),
-      );
-      const { members, ...details } = company;
-      return { ...details, role: members[0]?.role ?? CompanyMemberRole.MEMBER };
-    },
-  );
-  endpoint(
-    app,
-    'patch',
-    '/companies/:companyId',
-    {
-      permission: 'projects.update',
-      summary: 'Update company details and branding',
-      body: companyBody.partial(),
-    },
-    async (ctx, body, _q, req) =>
-      transaction(async (tx) => {
-        const membership = found(
-          await tx.companyMember.findUnique({
-            where: {
-              companyId_userId: { companyId: String(req.params.companyId), userId: ctx.actor.id },
-            },
+      response: z.object({
+        items: z.array(
+          z.object({
+            id: uuid,
+            name: z.string(),
+            phone: z.string(),
+            projectId: uuid,
+            project: z.object({ name: z.string() }),
           }),
-        );
-        requireState(
-          membership.role !== CompanyMemberRole.MEMBER,
-          'FORBIDDEN',
-          'Only company owners and administrators can update company settings.',
-          403,
-        );
-        await requireCompanyLogo(tx, ctx, body.logoId, String(req.params.companyId));
-        const company = await tx.company.update({
-          where: { id: String(req.params.companyId) },
-          data: body,
-        });
-        await audit(tx, ctx, 'company.updated', company.id, body);
-        return company;
+        ),
+        pagination: z.object({
+          page: z.number(),
+          limit: z.number(),
+          total: z.number(),
+          totalPages: z.number(),
+        }),
       }),
-  );
-  endpoint(
-    app,
-    'get',
-    '/companies/:companyId/members',
-    { permission: 'users.manage', summary: 'List company members', query: pageQuery },
-    async (_ctx, _b, q, req) => {
-      const where: Prisma.CompanyMemberWhereInput = {
-        companyId: String(req.params.companyId),
-        ...(q.search
-          ? {
-              user: {
-                OR: [
-                  { name: { contains: q.search, mode: 'insensitive' } },
-                  { email: { contains: q.search, mode: 'insensitive' } },
-                ],
-              },
-            }
-          : {}),
+    },
+    async (ctx, _body, q) => {
+      requireState(
+        ctx.actor.permissions.has('projects.create') ||
+          ctx.actor.permissions.has('projects.update'),
+        'FORBIDDEN',
+        'You do not have permission to configure project sellers.',
+        403,
+      );
+      const where = {
+        category: { in: ['SELLER', 'MULTI_ROLE'] },
+        project: { access: { some: { userId: ctx.actor.id } } },
+        ...(q.search ? { name: { contains: q.search, mode: 'insensitive' as const } } : {}),
       };
       const [items, total] = await Promise.all([
-        db.companyMember.findMany({
+        db.vendor.findMany({
           where,
           ...pagination(q),
-          include: { user: { select: { id: true, name: true, email: true, active: true } } },
-          orderBy: { createdAt: q.sort },
+          orderBy: { name: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            projectId: true,
+            project: { select: { name: true } },
+          },
         }),
-        db.companyMember.count({ where }),
+        db.vendor.count({ where }),
       ]);
       return paged(items, total, q);
     },
-  );
-  endpoint(
-    app,
-    'post',
-    '/companies/:companyId/members',
-    {
-      permission: 'users.manage',
-      summary: 'Add or update a company member',
-      body: z.object({ userId: uuid, role: z.enum(CompanyMemberRole) }).strict(),
-    },
-    async (ctx, body, _q, req) =>
-      transaction(async (tx) => {
-        const actorMembership = found(
-          await tx.companyMember.findUnique({
-            where: {
-              companyId_userId: { companyId: String(req.params.companyId), userId: ctx.actor.id },
-            },
-          }),
-        );
-        requireState(
-          actorMembership.role !== CompanyMemberRole.MEMBER,
-          'FORBIDDEN',
-          'Only company owners and administrators can manage members.',
-          403,
-        );
-        found(await tx.user.findFirst({ where: { id: body.userId, accountType: 'STAFF' } }));
-        const member = await tx.companyMember.upsert({
-          where: {
-            companyId_userId: { companyId: String(req.params.companyId), userId: body.userId },
-          },
-          create: { companyId: String(req.params.companyId), userId: body.userId, role: body.role },
-          update: { role: body.role },
-        });
-        await audit(tx, ctx, 'company.member_updated', body.userId, {
-          companyId: String(req.params.companyId),
-          role: body.role,
-        });
-        return member;
-      }),
   );
   endpoint(
     app,
@@ -343,13 +313,12 @@ export function foundationRoutes(app: Express) {
     '/projects',
     {
       permission: 'projects.read',
-      summary: 'List assigned projects for a company',
-      query: pageQuery.extend({ companyId: uuid.optional() }),
+      summary: 'List assigned projects',
+      query: pageQuery,
     },
     async (ctx, _b, q) => {
       const where = {
         access: { some: { userId: ctx.actor.id } },
-        ...(q.companyId ? { companyId: q.companyId } : {}),
         ...(q.search ? { name: { contains: q.search, mode: 'insensitive' as const } } : {}),
       };
       const [items, total] = await Promise.all([
@@ -365,45 +334,12 @@ export function foundationRoutes(app: Express) {
     '/projects',
     {
       permission: 'projects.create',
-      summary: 'Create a project inside a company, account mappings and membership',
-      body: projectBody.extend({ companyId: uuid.optional() }),
+      summary: 'Create a project with account mappings and creator access',
+      body: projectBody,
       status: 201,
     },
     async (ctx, body) =>
       transaction(async (tx) => {
-        let membership = body.companyId
-          ? await tx.companyMember.findUnique({
-              where: {
-                companyId_userId: { companyId: body.companyId, userId: ctx.actor.id },
-              },
-            })
-          : await tx.companyMember.findFirst({
-              where: { userId: ctx.actor.id, company: { active: true } },
-              orderBy: { createdAt: 'asc' },
-            });
-        if (!membership && !body.companyId) {
-          let companyCode: string;
-          do {
-            companyCode = await reference(tx, 'CMP');
-          } while (await tx.company.findUnique({ where: { code: companyCode } }));
-          const company = await tx.company.create({
-            data: {
-              code: companyCode,
-              name: 'Main Company',
-              members: { create: { userId: ctx.actor.id, role: CompanyMemberRole.OWNER } },
-            },
-          });
-          membership = await tx.companyMember.findUnique({
-            where: { companyId_userId: { companyId: company.id, userId: ctx.actor.id } },
-          });
-        }
-        requireState(
-          membership && membership.role !== CompanyMemberRole.MEMBER,
-          'COMPANY_REQUIRED',
-          'Choose a company where you are an owner or administrator.',
-          422,
-        );
-        const { companyId: _requestedCompanyId, ...projectInput } = body;
         requireState(
           [body.plannedPlotCount, body.plannedPlotArea, body.plotAreaUnit].every(
             (value) => value === undefined,
@@ -415,6 +351,13 @@ export function foundationRoutes(app: Express) {
           'Enter the planned plot count, total area and area unit together.',
           422,
         );
+        await requireImage(tx, ctx, body.logoId, 'PROJECT_LOGO');
+        requireProjectLandUse({
+          purchasedArea: body.purchasedArea ?? null,
+          plannedPlotArea: body.plannedPlotArea ?? null,
+          plotAreaUnit: body.plotAreaUnit ?? null,
+          nonPlotAreas: body.nonPlotAreas ?? [],
+        });
         const gallery = await requireGalleryImages(tx, ctx, body, 'PROJECT');
         for (const item of body.featureImages) {
           requireState(
@@ -430,15 +373,17 @@ export function foundationRoutes(app: Express) {
         do {
           code = await reference(tx, 'PRJ');
         } while (await tx.project.findUnique({ where: { code } }));
+        const { seller, ...projectData } = body;
         const project = await tx.project.create({
-          data: { ...projectInput, ...gallery, code, companyId: membership.companyId },
+          data: { ...projectData, ...gallery, code },
         });
         await tx.userProjectAccess.create({
           data: { userId: ctx.actor.id, projectId: project.id },
         });
         await defaultAccounts(tx, project.id);
+        await configureProjectSeller(tx, ctx, project.id, seller);
         await audit(tx, { ...ctx, projectId: project.id }, 'project.created', project.id);
-        return project;
+        return tx.project.findUniqueOrThrow({ where: { id: project.id } });
       }),
   );
   endpoint(
@@ -450,6 +395,9 @@ export function foundationRoutes(app: Express) {
       summary: 'Update project business rules',
       body: projectBody.partial().extend({
         photoId: uuid.nullable().optional(),
+        address: projectBody.shape.address.removeDefault().optional(),
+        phone: projectBody.shape.phone.removeDefault().optional(),
+        email: projectBody.shape.email.removeDefault().optional(),
         description: projectBody.shape.description.removeDefault().optional(),
         features: projectBody.shape.features.removeDefault().optional(),
         featureImages: projectBody.shape.featureImages.removeDefault().optional(),
@@ -465,6 +413,24 @@ export function foundationRoutes(app: Express) {
         const plannedPlotCount = body.plannedPlotCount ?? current.plannedPlotCount;
         const plannedPlotArea = body.plannedPlotArea ?? current.plannedPlotArea;
         const plotAreaUnit = body.plotAreaUnit ?? current.plotAreaUnit;
+        requireProjectLandUse({
+          purchasedArea:
+            body.purchasedArea === undefined ? current.purchasedArea : body.purchasedArea,
+          plannedPlotArea,
+          plotAreaUnit,
+          nonPlotAreas: body.nonPlotAreas ?? current.nonPlotAreas,
+        });
+        if (
+          body.plotAreaUnit &&
+          body.plotAreaUnit !== current.plotAreaUnit &&
+          (current.purchasedArea !== null || (current.nonPlotAreas as unknown[]).length)
+        )
+          requireState(
+            body.purchasedArea !== undefined && body.nonPlotAreas !== undefined,
+            'LAND_AREA_UNIT_CHANGE',
+            'Re-enter purchased land and every non-plot allocation when changing the project area unit.',
+            422,
+          );
         requireState(
           [plannedPlotCount, plannedPlotArea, plotAreaUnit].every((value) => value === null) ||
             [plannedPlotCount, plannedPlotArea, plotAreaUnit].every((value) => value !== null),
@@ -491,6 +457,7 @@ export function foundationRoutes(app: Express) {
             'Currency cannot change after property prices or financial records have been saved.',
           );
         }
+        await requireImage(tx, ctx, body.logoId, 'PROJECT_LOGO');
         const gallery = await requireGalleryImages(tx, ctx, body, 'PROJECT', current);
         for (const item of body.featureImages ?? []) {
           requireState(
@@ -501,12 +468,14 @@ export function foundationRoutes(app: Express) {
           );
           await requireImage(tx, ctx, item.imageId, 'PROJECT');
         }
+        const { seller, ...projectData } = body;
         const project = await tx.project.update({
           where: { id: ctx.projectId },
-          data: { ...body, ...gallery },
+          data: { ...projectData, ...gallery },
         });
+        await configureProjectSeller(tx, ctx, project.id, seller);
         await audit(tx, ctx, 'project.updated', project.id, body);
-        return project;
+        return tx.project.findUniqueOrThrow({ where: { id: project.id } });
       }),
   );
   endpoint(
@@ -519,7 +488,7 @@ export function foundationRoutes(app: Express) {
         await db.project.findUnique({
           where: { id: ctx.projectId },
           include: {
-            company: { select: { id: true, name: true, code: true, logoId: true } },
+            defaultSeller: { select: { id: true, name: true, phone: true } },
             _count: { select: { units: true, plans: true } },
           },
         }),
@@ -529,8 +498,8 @@ export function foundationRoutes(app: Express) {
       });
       return {
         ...project,
-        logoId: project.company?.logoId ?? project.logoId,
         availableProperties,
+        landUse: projectLandUse(project),
       };
     },
   );
@@ -546,16 +515,22 @@ export function foundationRoutes(app: Express) {
     'get',
     '/projects/:projectId/branding',
     {
-      summary: 'Company branding for a project, restricted to assigned staff',
+      summary: 'Project branding, restricted to assigned staff',
       response: z.object({
         id: uuid,
         name: z.string(),
-        companyId: uuid.nullable(),
-        companyName: z.string(),
         logoId: uuid.nullable(),
       }),
     },
     async (ctx) => {
+      requireState(
+        [...imageGrants.PROJECT_LOGO.read, ...imageGrants.PROJECT_LOGO.write].some((permission) =>
+          ctx.actor.permissions.has(permission),
+        ),
+        'FORBIDDEN',
+        'You do not have permission to read project branding.',
+        403,
+      );
       const project = found(
         await db.project.findUnique({
           where: { id: ctx.projectId },
@@ -563,17 +538,13 @@ export function foundationRoutes(app: Express) {
             id: true,
             name: true,
             logoId: true,
-            companyId: true,
-            company: { select: { name: true, logoId: true } },
           },
         }),
       );
       return {
         id: project.id,
         name: project.name,
-        companyId: project.companyId,
-        companyName: project.company?.name ?? project.name,
-        logoId: project.company?.logoId ?? project.logoId,
+        logoId: project.logoId,
       };
     },
   );
@@ -607,11 +578,6 @@ export function foundationRoutes(app: Express) {
       const where: Prisma.UserWhereInput = {
         accountType: 'STAFF',
         OR: [
-          {
-            companies: {
-              some: { company: { members: { some: { userId: ctx.actor.id } } } },
-            },
-          },
           {
             projects: {
               some: { project: { access: { some: { userId: ctx.actor.id } } } },
@@ -691,17 +657,6 @@ export function foundationRoutes(app: Express) {
             projects: { create: b.projectIds.map((projectId) => ({ projectId })) },
           },
           select: { id: true, name: true, email: true, active: true },
-        });
-        const companyIds = (
-          await tx.project.findMany({
-            where: { id: { in: b.projectIds }, companyId: { not: null } },
-            select: { companyId: true },
-            distinct: ['companyId'],
-          })
-        ).flatMap((project) => (project.companyId ? [project.companyId] : []));
-        await tx.companyMember.createMany({
-          data: companyIds.map((companyId) => ({ companyId, userId: user.id })),
-          skipDuplicates: true,
         });
         await audit(tx, ctx, 'user.created', user.id);
         await welcomeUser(tx, user.id);
@@ -854,17 +809,6 @@ export function foundationRoutes(app: Express) {
         });
         await tx.userProjectAccess.createMany({
           data: b.projectIds.map((projectId) => ({ projectId, userId: id(req) })),
-          skipDuplicates: true,
-        });
-        const companyIds = (
-          await tx.project.findMany({
-            where: { id: { in: b.projectIds }, companyId: { not: null } },
-            select: { companyId: true },
-            distinct: ['companyId'],
-          })
-        ).flatMap((project) => (project.companyId ? [project.companyId] : []));
-        await tx.companyMember.createMany({
-          data: companyIds.map((companyId) => ({ companyId, userId: id(req) })),
           skipDuplicates: true,
         });
         await audit(tx, ctx, 'user.access_changed', id(req), b);

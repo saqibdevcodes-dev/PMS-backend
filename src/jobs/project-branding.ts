@@ -1,8 +1,6 @@
 import { db } from '../database/client.js';
 import { readObject } from '../integrations/storage.js';
 import { found } from '../common/errors.js';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 
 export type DocumentBranding = { name: string; logo?: Buffer | string; timezone?: string };
 
@@ -16,9 +14,6 @@ export async function projectBranding(projectId: string): Promise<DocumentBrandi
         name: true,
         timezone: true,
         logo: { select: { key: true, purpose: true, mime: true } },
-        company: {
-          select: { logo: { select: { key: true, purpose: true, mime: true } } },
-        },
       },
     }),
   );
@@ -26,12 +21,9 @@ export async function projectBranding(projectId: string): Promise<DocumentBrandi
     name: project.name,
     ...(project.timezone ? { timezone: project.timezone } : {}),
   };
-  const logo = project.company?.logo ?? project.logo;
+  const logo = project.logo;
   if (logo) {
-    if (
-      ['COMPANY_LOGO', 'PROJECT_LOGO'].includes(logo.purpose) &&
-      ['image/png', 'image/jpeg'].includes(logo.mime)
-    ) {
+    if (logo.purpose === 'PROJECT_LOGO' && ['image/png', 'image/jpeg'].includes(logo.mime)) {
       try {
         return { ...identity, logo: await readObject(logo.key) };
       } catch {
@@ -40,8 +32,7 @@ export async function projectBranding(projectId: string): Promise<DocumentBrandi
     }
     return identity;
   }
-  const fallback = resolve('assets/statement-logo.png');
-  return { ...identity, ...(existsSync(fallback) ? { logo: fallback } : {}) };
+  return identity;
 }
 
 export function drawDocumentBrand(

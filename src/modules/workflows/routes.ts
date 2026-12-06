@@ -452,7 +452,6 @@ export function workflowRoutes(app: Express) {
                   select: {
                     name: true,
                     logoId: true,
-                    company: { select: { name: true } },
                   },
                 },
               },

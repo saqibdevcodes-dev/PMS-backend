@@ -13,6 +13,7 @@ import { unitState, scopedUnit, requireUncommittedUnit } from '../inventory/serv
 import { unitBody } from '../inventory/schema.js';
 import { requirePlotCapacity } from '../inventory/capacity.js';
 import { requireUnitImages } from '../images/service.js';
+import { requireSavedExpenses } from './saved-expenses.js';
 
 const expenseItemSchema = z.object({
   id: z.string().optional(),
@@ -94,6 +95,12 @@ async function validate(tx: Tx, ctx: Context, input: z.infer<typeof body>, curre
     ...item,
     id: item.id || crypto.randomUUID(),
   }));
+  requireState(
+    new Set(expenseItems.map((item) => item.id)).size === expenseItems.length,
+    'DUPLICATE_EXPENSE_ID',
+    'Each expense must have a unique ID.',
+    422,
+  );
   const renovationExpenseSum = sum(expenseItems.map((item) => item.amount));
   const combinedOtherCosts = decimal(input.otherCosts).plus(renovationExpenseSum).toFixed(2);
   const total = sum([
@@ -312,6 +319,7 @@ export function purchaseRoutes(app: Express) {
           'PURCHASE_LOCKED',
           'Posted or voided purchases cannot be edited. Reverse an incorrect posting before creating a replacement.',
         );
+        requireSavedExpenses(current, input);
         const values = await validate(tx, ctx, input, current.id);
         const result = await tx.propertyPurchase.update({
           where: { id: current.id },
@@ -374,6 +382,7 @@ export function purchaseRoutes(app: Express) {
         );
 
         const previousItems = z.array(expenseItemSchema).safeParse(current.expenseItems);
+        requireSavedExpenses(current, input);
         const previousExpenseTotal = previousItems.success
           ? sum(previousItems.data.map((item) => item.amount))
           : decimal(0);

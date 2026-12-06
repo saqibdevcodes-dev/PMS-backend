@@ -1,6 +1,4 @@
 import PDFDocument from 'pdfkit';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { drawDocumentBrand, type DocumentBranding } from './project-branding.js';
 import { DateTime } from 'luxon';
 import { exportAmountWords } from './export-format.js';
@@ -26,7 +24,7 @@ export function statementPdf(
       bufferPages: true,
       info: {
         Title: 'Customer account statement',
-        Author: branding?.name ?? 'Etihad Real Estate',
+        Author: branding?.name ?? statement.project.name,
         Subject: statement.customer.reference,
       },
     });
@@ -39,7 +37,7 @@ export function statementPdf(
         width = doc.page.width - 84,
         bottom = doc.page.height - 62;
       let y = 42;
-      const logo = resolve('assets/statement-logo.png');
+
       const text = (
         value: string,
         x: number,
@@ -72,7 +70,8 @@ export function statementPdf(
       const newPage = () => {
         doc.addPage();
         doc.rect(0, 0, doc.page.width, doc.page.height).fill('#ffffff');
-        text(branding?.name ?? 'ETIHAD REAL ESTATE', left, 32, width / 2, 9, true, blue);
+        if (branding) drawDocumentBrand(doc, branding, left, 28, 140, 20);
+        else text(statement.project.name, left, 32, width / 2, 9, true, blue);
         text('ACCOUNT STATEMENT', left + width / 2, 32, width / 2, 8, false, muted, 'right');
         rule(53);
         y = 70;
@@ -88,8 +87,7 @@ export function statementPdf(
         y += h + 9;
       };
       if (branding) drawDocumentBrand(doc, branding, left, y);
-      else if (existsSync(logo)) doc.image(logo, left, y, { fit: [156, 49] });
-      else text('ETIHAD\nREAL ESTATE', left, y, width / 2, 14, true, blue);
+      else text(statement.project.name, left, y, width / 2, 14, true, blue);
       text('CUSTOMER COPY', left + width / 2, y + 3, width / 2, 8, true, blue, 'right');
       text(
         'Issued ' +
@@ -286,10 +284,15 @@ export function statementPdf(
           .font('Helvetica')
           .fontSize(7)
           .fillColor(muted)
-          .text('Etihad Real Estate | Account statement', left, doc.page.height - 33, {
-            width: width - 90,
-            lineBreak: false,
-          })
+          .text(
+            `${branding?.name ?? statement.project.name} | Account statement`,
+            left,
+            doc.page.height - 33,
+            {
+              width: width - 90,
+              lineBreak: false,
+            },
+          )
           .text(`Page ${i + 1} of ${pages.count}`, left + width - 90, doc.page.height - 33, {
             width: 90,
             align: 'right',
