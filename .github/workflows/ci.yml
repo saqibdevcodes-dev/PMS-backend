@@ -134,7 +134,7 @@ jobs:
             if (data.commit.sha !== context.sha) {
               core.setFailed('A newer commit is on main. Deploy the workflow for the current main revision.');
             }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: backend-release-${{ github.sha }}
           path: release/
