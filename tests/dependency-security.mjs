@@ -27,7 +27,8 @@ try {
   const bytes = await zip.generateAsync({ type: 'nodebuffer' });
   let extractionError;
   try {
-    await pipeline(Readable.from([bytes]), unzipper.Extract({ path: destination }));
+    const extractor = unzipper.Extract({ path: destination });
+    await Promise.all([pipeline(Readable.from([bytes]), extractor), extractor.promise()]);
   } catch (error) {
     extractionError = error;
   }
