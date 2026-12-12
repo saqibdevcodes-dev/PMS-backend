@@ -670,6 +670,13 @@
           "isRequired": false
         },
         {
+          "name": "marlaSquareFeet",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "nonPlotAreas",
           "type": "Json",
           "kind": "scalar",
@@ -4957,6 +4964,20 @@
           "isRequired": false
         },
         {
+          "name": "paidTo",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "documentId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "status",
           "type": "String",
           "kind": "scalar",
@@ -5043,6 +5064,13 @@
         {
           "name": "reversal",
           "type": "Journal",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "document",
+          "type": "Document",
           "kind": "object",
           "isList": false,
           "isRequired": false
@@ -5272,6 +5300,13 @@
     {
       "name": "Document",
       "fields": [
+        {
+          "name": "expenses",
+          "type": "Expense",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
         {
           "name": "allProjectCustomers",
           "type": "Boolean",

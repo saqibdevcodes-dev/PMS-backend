@@ -115,12 +115,12 @@ export async function customerStatementReport(
     metrics: [
       { label: 'Contract value', amount: position.total },
       { label: 'Verified payments', amount: position.paid },
-      { label: 'Scheduled balance', amount: position.outstanding, emphasis: true },
+      { label: 'Remaining balance', amount: position.outstanding, emphasis: true },
     ],
     notes: [
       'Balances are current and cover complete confirmed bookings under current ownership, including joint ownership.',
       "Date filters apply to payment history only. Payment history lists this customer's verified and reversed payments; reversed payments do not reduce balances.",
-      `Overdue installments: ${project.currency} ${statementMoney(position.overdue)}. Unallocated advance credit: ${project.currency} ${statementMoney(position.advanceCredit)}.`,
+      `Overdue installments: ${project.currency} ${statementMoney(position.overdue)}. Unadjusted advance credit: ${project.currency} ${statementMoney(position.advanceCredit)}.`,
     ],
     sections: [
       {
