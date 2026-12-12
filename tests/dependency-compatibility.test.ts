@@ -1,15 +1,12 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
-import type { Writable } from 'node:stream';
+import ExcelJS from 'exceljs';
 
 const require = createRequire(import.meta.url);
 const archiveFiles = require('archiver-utils').file as {
   expand(options: { cwd: string }, patterns: string[]): string[];
-};
-const fstream = require('fstream') as {
-  Writer(options: { path: string; type: 'File' }): Writable;
 };
 let directory: string;
 beforeAll(async () => {
@@ -34,15 +31,14 @@ it('preserves archive file expansion and exclusions with the patched matcher', (
   ]);
 });
 
-it('preserves the archive writer callback cleanup when replacing a directory with a file', async () => {
-  const target = join(directory, 'replaced');
-  await mkdir(target);
-  await writeFile(join(target, 'old.txt'), 'old');
-  await new Promise<void>((resolve, reject) => {
-    const writer = fstream.Writer({ path: target, type: 'File' });
-    writer.once('error', reject);
-    writer.once('close', resolve);
-    writer.end('replacement');
-  });
-  expect(await readFile(target, 'utf8')).toBe('replacement');
+it('preserves streaming ExcelJS exports with the patched archive reader', async () => {
+  const filename = join(directory, 'streamed.xlsx');
+  const writer = new ExcelJS.stream.xlsx.WorkbookWriter({ filename });
+  const sheet = writer.addWorksheet('Archive compatibility');
+  sheet.addRow(['replacement', 42]).commit();
+  await writer.commit();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(filename);
+  expect(workbook.worksheets[0].getCell('A1').value).toBe('replacement');
+  expect(workbook.worksheets[0].getCell('B1').value).toBe(42);
 });
