@@ -7918,6 +7918,21 @@
                       }
                     ]
                   },
+                  "marlaSquareFeet": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "225",
+                          "250",
+                          "272.25"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "nonPlotAreas": {
                     "maxItems": 100,
                     "type": "array",
@@ -7932,6 +7947,18 @@
                         "area": {
                           "type": "string",
                           "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
+                        },
+                        "unit": {
+                          "type": "string",
+                          "enum": [
+                            "marla",
+                            "kanal",
+                            "sq ft",
+                            "sq yd",
+                            "sq m",
+                            "acre",
+                            "hectare"
+                          ]
                         }
                       },
                       "required": [
@@ -7985,7 +8012,133 @@
                       "const": true
                     },
                     "data": {
-                      "$ref": "#/components/schemas/Project"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Project"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "landUse": {
+                              "type": "object",
+                              "properties": {
+                                "configured": {
+                                  "type": "boolean"
+                                },
+                                "needsReview": {
+                                  "type": "boolean"
+                                },
+                                "purchasedArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "nonPlotArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "netPlotArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "plannedPlotArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "unallocatedArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "allocatedArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "remainingAvailableArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "wastagePercentage": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "areaUnit": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "marlaSquareFeet": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "allocations": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "area": {
+                                        "type": [
+                                          "string",
+                                          "number"
+                                        ]
+                                      },
+                                      "unit": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "area",
+                                      "unit"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "configured",
+                                "needsReview",
+                                "purchasedArea",
+                                "nonPlotArea",
+                                "netPlotArea",
+                                "plannedPlotArea",
+                                "unallocatedArea",
+                                "allocatedArea",
+                                "remainingAvailableArea",
+                                "wastagePercentage",
+                                "areaUnit",
+                                "marlaSquareFeet",
+                                "allocations"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "landUse"
+                          ]
+                        }
+                      ]
                     },
                     "meta": {
                       "type": "object",
@@ -8128,7 +8281,133 @@
                     "data": {
                       "allOf": [
                         {
-                          "$ref": "#/components/schemas/Project"
+                          "allOf": [
+                            {
+                              "$ref": "#/components/schemas/Project"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "landUse": {
+                                  "type": "object",
+                                  "properties": {
+                                    "configured": {
+                                      "type": "boolean"
+                                    },
+                                    "needsReview": {
+                                      "type": "boolean"
+                                    },
+                                    "purchasedArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "nonPlotArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "netPlotArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "plannedPlotArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "unallocatedArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "allocatedArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "remainingAvailableArea": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "wastagePercentage": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "areaUnit": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "marlaSquareFeet": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "allocations": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "name": {
+                                            "type": "string"
+                                          },
+                                          "area": {
+                                            "type": [
+                                              "string",
+                                              "number"
+                                            ]
+                                          },
+                                          "unit": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "name",
+                                          "area",
+                                          "unit"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "configured",
+                                    "needsReview",
+                                    "purchasedArea",
+                                    "nonPlotArea",
+                                    "netPlotArea",
+                                    "plannedPlotArea",
+                                    "unallocatedArea",
+                                    "allocatedArea",
+                                    "remainingAvailableArea",
+                                    "wastagePercentage",
+                                    "areaUnit",
+                                    "marlaSquareFeet",
+                                    "allocations"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "landUse"
+                              ]
+                            }
+                          ]
                         },
                         {
                           "type": "object",
@@ -8150,81 +8429,11 @@
                                 "units",
                                 "plans"
                               ]
-                            },
-                            "landUse": {
-                              "type": "object",
-                              "properties": {
-                                "configured": {
-                                  "type": "boolean"
-                                },
-                                "purchasedArea": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "nonPlotArea": {
-                                  "type": "string"
-                                },
-                                "netPlotArea": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "plannedPlotArea": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "unallocatedArea": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "areaUnit": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "allocations": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "object",
-                                    "properties": {
-                                      "name": {
-                                        "type": "string"
-                                      },
-                                      "area": {
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "name",
-                                      "area"
-                                    ]
-                                  }
-                                }
-                              },
-                              "required": [
-                                "configured",
-                                "purchasedArea",
-                                "nonPlotArea",
-                                "netPlotArea",
-                                "plannedPlotArea",
-                                "unallocatedArea",
-                                "areaUnit",
-                                "allocations"
-                              ]
                             }
                           },
                           "required": [
                             "availableProperties",
-                            "_count",
-                            "landUse"
+                            "_count"
                           ]
                         }
                       ]
@@ -8722,7 +8931,133 @@
                         "items": {
                           "type": "array",
                           "items": {
-                            "$ref": "#/components/schemas/Project"
+                            "allOf": [
+                              {
+                                "$ref": "#/components/schemas/Project"
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "landUse": {
+                                    "type": "object",
+                                    "properties": {
+                                      "configured": {
+                                        "type": "boolean"
+                                      },
+                                      "needsReview": {
+                                        "type": "boolean"
+                                      },
+                                      "purchasedArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "nonPlotArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "netPlotArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "plannedPlotArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "unallocatedArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "allocatedArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "remainingAvailableArea": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "wastagePercentage": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "areaUnit": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "marlaSquareFeet": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "allocations": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            },
+                                            "area": {
+                                              "type": [
+                                                "string",
+                                                "number"
+                                              ]
+                                            },
+                                            "unit": {
+                                              "type": [
+                                                "string",
+                                                "null"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "name",
+                                            "area",
+                                            "unit"
+                                          ]
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "configured",
+                                      "needsReview",
+                                      "purchasedArea",
+                                      "nonPlotArea",
+                                      "netPlotArea",
+                                      "plannedPlotArea",
+                                      "unallocatedArea",
+                                      "allocatedArea",
+                                      "remainingAvailableArea",
+                                      "wastagePercentage",
+                                      "areaUnit",
+                                      "marlaSquareFeet",
+                                      "allocations"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "landUse"
+                                ]
+                              }
+                            ]
                           }
                         },
                         "pagination": {
@@ -9017,6 +9352,21 @@
                       }
                     ]
                   },
+                  "marlaSquareFeet": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "225",
+                          "250",
+                          "272.25"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "nonPlotAreas": {
                     "maxItems": 100,
                     "type": "array",
@@ -9031,6 +9381,18 @@
                         "area": {
                           "type": "string",
                           "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
+                        },
+                        "unit": {
+                          "type": "string",
+                          "enum": [
+                            "marla",
+                            "kanal",
+                            "sq ft",
+                            "sq yd",
+                            "sq m",
+                            "acre",
+                            "hectare"
+                          ]
                         }
                       },
                       "required": [
@@ -9089,7 +9451,133 @@
                       "const": true
                     },
                     "data": {
-                      "$ref": "#/components/schemas/Project"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Project"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "landUse": {
+                              "type": "object",
+                              "properties": {
+                                "configured": {
+                                  "type": "boolean"
+                                },
+                                "needsReview": {
+                                  "type": "boolean"
+                                },
+                                "purchasedArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "nonPlotArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "netPlotArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "plannedPlotArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "unallocatedArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "allocatedArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "remainingAvailableArea": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "wastagePercentage": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "areaUnit": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "marlaSquareFeet": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "allocations": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "area": {
+                                        "type": [
+                                          "string",
+                                          "number"
+                                        ]
+                                      },
+                                      "unit": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "area",
+                                      "unit"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "configured",
+                                "needsReview",
+                                "purchasedArea",
+                                "nonPlotArea",
+                                "netPlotArea",
+                                "plannedPlotArea",
+                                "unallocatedArea",
+                                "allocatedArea",
+                                "remainingAvailableArea",
+                                "wastagePercentage",
+                                "areaUnit",
+                                "marlaSquareFeet",
+                                "allocations"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "landUse"
+                          ]
+                        }
+                      ]
                     },
                     "meta": {
                       "type": "object",
@@ -9232,7 +9720,191 @@
                       "const": true
                     },
                     "data": {
-                      "$ref": "#/components/schemas/Project"
+                      "type": "object",
+                      "properties": {
+                        "configured": {
+                          "type": "boolean"
+                        },
+                        "plannedPlotCount": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "plannedPlotArea": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plotAreaUnit": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "usedPlotCount": {
+                          "type": "integer"
+                        },
+                        "usedPlotArea": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "remainingPlotCount": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "remainingPlotArea": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "unmatchedPlotCount": {
+                          "type": "integer"
+                        },
+                        "unmatchedUnits": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "landUse": {
+                          "type": "object",
+                          "properties": {
+                            "configured": {
+                              "type": "boolean"
+                            },
+                            "needsReview": {
+                              "type": "boolean"
+                            },
+                            "purchasedArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "nonPlotArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "netPlotArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "plannedPlotArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "unallocatedArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "allocatedArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "remainingAvailableArea": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "wastagePercentage": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "areaUnit": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "marlaSquareFeet": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "allocations": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "area": {
+                                    "type": [
+                                      "string",
+                                      "number"
+                                    ]
+                                  },
+                                  "unit": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "area",
+                                  "unit"
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "configured",
+                            "needsReview",
+                            "purchasedArea",
+                            "nonPlotArea",
+                            "netPlotArea",
+                            "plannedPlotArea",
+                            "unallocatedArea",
+                            "allocatedArea",
+                            "remainingAvailableArea",
+                            "wastagePercentage",
+                            "areaUnit",
+                            "marlaSquareFeet",
+                            "allocations"
+                          ]
+                        },
+                        "needsReview": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "configured",
+                        "plannedPlotCount",
+                        "plannedPlotArea",
+                        "plotAreaUnit",
+                        "usedPlotCount",
+                        "usedPlotArea",
+                        "remainingPlotCount",
+                        "remainingPlotArea",
+                        "unmatchedPlotCount",
+                        "unmatchedUnits",
+                        "landUse",
+                        "needsReview"
+                      ]
                     },
                     "meta": {
                       "type": "object",
@@ -25910,12 +26582,10 @@
                     "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
                   },
                   "otherCosts": {
-                    "default": "0",
                     "type": "string",
                     "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
                   },
                   "expenseItems": {
-                    "default": [],
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -26468,12 +27138,10 @@
                     "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
                   },
                   "otherCosts": {
-                    "default": "0",
                     "type": "string",
                     "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
                   },
                   "expenseItems": {
-                    "default": [],
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -26648,7 +27316,7 @@
     "/projects/{projectId}/property-purchases/{id}/expenses": {
       "patch": {
         "operationId": "patch__projects__projectId_property_purchases__id_expenses",
-        "summary": "Edit property acquisition expenses until the sale is confirmed",
+        "summary": "Historical acquisition expenses are read-only",
         "tags": [
           "property-purchases"
         ],
@@ -26684,63 +27352,8 @@
               "schema": {
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
-                "properties": {
-                  "expenseItems": {
-                    "default": [],
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 200
-                        },
-                        "category": {
-                          "default": "Renovation & Building",
-                          "type": "string"
-                        },
-                        "amount": {
-                          "type": "string",
-                          "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "amount"
-                      ]
-                    }
-                  },
-                  "taxes": {
-                    "type": "string",
-                    "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
-                  },
-                  "legalFees": {
-                    "type": "string",
-                    "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
-                  },
-                  "brokerage": {
-                    "type": "string",
-                    "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
-                  },
-                  "otherCosts": {
-                    "type": "string",
-                    "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
-                  },
-                  "notes": {
-                    "type": "string",
-                    "maxLength": 2000
-                  },
-                  "expectedUpdatedAt": {
-                    "type": "string",
-                    "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                  }
-                },
-                "additionalProperties": false
+                "properties": {},
+                "additionalProperties": {}
               }
             }
           }
@@ -28067,6 +28680,752 @@
         "x-audience": "staff"
       }
     },
+    "/projects/{projectId}/expense-settings": {
+      "get": {
+        "operationId": "get__projects__projectId_expense_settings",
+        "summary": "Get project expense categories and cash and bank accounts",
+        "tags": [
+          "expense-settings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation. Monetary model fields are decimal strings. Lists with pagination return items and pagination inside data.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "categories": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "appliesTo": {
+                                "type": "string",
+                                "enum": [
+                                  "GENERAL",
+                                  "PROPERTY",
+                                  "BOTH"
+                                ]
+                              },
+                              "accountId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "appliesTo",
+                              "accountId"
+                            ]
+                          }
+                        },
+                        "cash": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "banks": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "accountId": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "accountId",
+                              "name"
+                            ]
+                          }
+                        },
+                        "recordedCategories": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "categories",
+                        "cash",
+                        "banks",
+                        "recordedCategories"
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "required": [
+                        "requestId"
+                      ],
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission, origin or separation-of-duties denial",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record missing or outside project scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Workflow, uniqueness or concurrency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation or business rule failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Distributed rate limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "finance.read",
+        "x-audience": "staff"
+      },
+      "patch": {
+        "operationId": "patch__projects__projectId_expense_settings",
+        "summary": "Configure project expense categories and optional expense account mappings",
+        "tags": [
+          "expense-settings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "categories": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 100
+                        },
+                        "appliesTo": {
+                          "type": "string",
+                          "enum": [
+                            "BOTH",
+                            "GENERAL",
+                            "PROPERTY"
+                          ]
+                        },
+                        "accountId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "appliesTo",
+                        "accountId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "categories"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation. Monetary model fields are decimal strings. Lists with pagination return items and pagination inside data.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "categories": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "appliesTo": {
+                                "type": "string",
+                                "enum": [
+                                  "GENERAL",
+                                  "PROPERTY",
+                                  "BOTH"
+                                ]
+                              },
+                              "accountId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "appliesTo",
+                              "accountId"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "categories"
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "required": [
+                        "requestId"
+                      ],
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission, origin or separation-of-duties denial",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record missing or outside project scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Workflow, uniqueness or concurrency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation or business rule failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Distributed rate limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "settings.manage",
+        "x-audience": "staff"
+      }
+    },
+    "/projects/{projectId}/expense-history": {
+      "get": {
+        "operationId": "get__projects__projectId_expense_history",
+        "summary": "View historical purchase and sale expenses in their original records",
+        "tags": [
+          "expense-history"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "PURCHASE",
+                "SALE"
+              ]
+            }
+          },
+          {
+            "name": "unitId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation. Monetary model fields are decimal strings. Lists with pagination return items and pagination inside data.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "reference": {
+                                "type": "string"
+                              },
+                              "date": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "amount": {
+                                "$ref": "#/components/schemas/Money"
+                              },
+                              "unit": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "number": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "number"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object"
+                                }
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "reference",
+                              "date",
+                              "status",
+                              "amount",
+                              "unit",
+                              "items"
+                            ]
+                          }
+                        },
+                        "pagination": {
+                          "type": "object",
+                          "properties": {
+                            "page": {
+                              "type": "integer"
+                            },
+                            "limit": {
+                              "type": "integer"
+                            },
+                            "total": {
+                              "type": "integer"
+                            },
+                            "totalPages": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "page",
+                            "limit",
+                            "total",
+                            "totalPages"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "pagination"
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "required": [
+                        "requestId"
+                      ],
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission, origin or separation-of-duties denial",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record missing or outside project scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Workflow, uniqueness or concurrency conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation or business rule failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Distributed rate limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "finance.read",
+        "x-audience": "staff"
+      }
+    },
     "/projects/{projectId}/expenses": {
       "get": {
         "operationId": "get__projects__projectId_expenses",
@@ -28202,6 +29561,18 @@
             }
           },
           {
+            "name": "expenseType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GENERAL",
+                "PROPERTY"
+              ]
+            }
+          },
+          {
             "name": "treatment",
             "in": "query",
             "required": false,
@@ -28210,6 +29581,21 @@
               "enum": [
                 "OPERATING",
                 "CAPITALIZED"
+              ]
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "CASH",
+                "BANK_TRANSFER",
+                "CHEQUE",
+                "CARD",
+                "OTHER"
               ]
             }
           }
@@ -28236,7 +29622,26 @@
                         "items": {
                           "type": "array",
                           "items": {
-                            "$ref": "#/components/schemas/Project"
+                            "allOf": [
+                              {
+                                "$ref": "#/components/schemas/Expense"
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "expenseType": {
+                                    "type": "string",
+                                    "enum": [
+                                      "GENERAL",
+                                      "PROPERTY"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "expenseType"
+                                ]
+                              }
+                            ]
                           }
                         },
                         "pagination": {
@@ -28261,11 +29666,35 @@
                             "total",
                             "totalPages"
                           ]
+                        },
+                        "summary": {
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "$ref": "#/components/schemas/Money"
+                            },
+                            "property": {
+                              "$ref": "#/components/schemas/Money"
+                            },
+                            "general": {
+                              "$ref": "#/components/schemas/Money"
+                            },
+                            "today": {
+                              "$ref": "#/components/schemas/Money"
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "property",
+                            "general",
+                            "today"
+                          ]
                         }
                       },
                       "required": [
                         "items",
-                        "pagination"
+                        "pagination",
+                        "summary"
                       ]
                     },
                     "meta": {
@@ -28370,7 +29799,7 @@
       },
       "post": {
         "operationId": "post__projects__projectId_expenses",
-        "summary": "Post an independent expense with an optional property or purchase link",
+        "summary": "Post a project expense; Idempotency-Key required for typed expenses",
         "tags": [
           "expenses"
         ],
@@ -28388,6 +29817,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "pattern": "^[\\w-]+$"
+            }
           }
         ],
         "requestBody": {
@@ -28398,6 +29838,36 @@
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "properties": {
+                  "expenseType": {
+                    "type": "string",
+                    "enum": [
+                      "GENERAL",
+                      "PROPERTY"
+                    ]
+                  },
+                  "paidTo": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "documentId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "purchaseId": {
                     "anyOf": [
                       {
@@ -28467,9 +29937,18 @@
                     "pattern": "^(0|[1-9]\\d{0,15})(\\.\\d{1,2})?$"
                   },
                   "incurredAt": {
-                    "type": "string",
-                    "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                      },
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                      }
+                    ]
                   },
                   "method": {
                     "type": "string",
@@ -28494,7 +29973,6 @@
                   }
                 },
                 "required": [
-                  "expenseAccountId",
                   "paymentAccountId",
                   "category",
                   "description",
@@ -36881,6 +38359,86 @@
             }
           },
           {
+            "name": "unitId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "expenseType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GENERAL",
+                "PROPERTY"
+              ]
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "CASH",
+                "BANK_TRANSFER",
+                "CHEQUE",
+                "CARD",
+                "OTHER"
+              ]
+            }
+          },
+          {
+            "name": "expenseStatus",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ALL",
+                "POSTED",
+                "REVERSED"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
             "name": "granularity",
             "in": "query",
             "required": false,
@@ -37343,6 +38901,51 @@
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "unitId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "expenseType": {
+                        "type": "string",
+                        "enum": [
+                          "GENERAL",
+                          "PROPERTY"
+                        ]
+                      },
+                      "category": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "method": {
+                        "type": "string",
+                        "enum": [
+                          "CASH",
+                          "BANK_TRANSFER",
+                          "CHEQUE",
+                          "CARD",
+                          "OTHER"
+                        ]
+                      },
+                      "expenseStatus": {
+                        "type": "string",
+                        "enum": [
+                          "ALL",
+                          "POSTED",
+                          "REVERSED"
+                        ]
+                      },
+                      "search": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "sort": {
+                        "type": "string",
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
                       },
                       "granularity": {
                         "type": "string",
@@ -38718,6 +40321,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marlaSquareFeet": {
+            "anyOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -41854,6 +43467,26 @@
               }
             ]
           },
+          "paidTo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "documentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "type": "string"
           },
@@ -41923,6 +43556,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Journal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Document"
               },
               {
                 "type": "null"
@@ -42068,6 +43711,12 @@
       "Document": {
         "type": "object",
         "properties": {
+          "expenses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Expense"
+            }
+          },
           "allProjectCustomers": {
             "type": "boolean"
           },

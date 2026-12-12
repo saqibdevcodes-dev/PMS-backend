@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { landUnit, marlaStandards } from '../../common/land-area.js';
 import type { Express } from 'express';
 import { z } from 'zod';
 import { Prisma, UnitStatus } from '@prisma/client';
@@ -23,7 +25,7 @@ import { unitBody, unitFields } from '../inventory/schema.js';
 import { isPlot, plotCapacity, requirePlotCapacity } from '../inventory/capacity.js';
 import { emailUser, welcomeUser, webLink } from '../../common/notifications.js';
 import { setCustomerProfilePhoto } from '../portal/profile-photo.js';
-import { projectLandUse, requireProjectLandUse } from './land-use.js';
+import { landTotals, projectLandUse, requireProjectLandUse } from './land-use.js';
 import { deleteProject } from './delete-project.js';
 import { throttle } from '../../integrations/redis.js';
 import { generateCustomerPassword, queueCredentials } from '../portal/credentials.js';
@@ -48,6 +50,10 @@ const projectSeller = z
 const landArea = positiveMoney.refine(
   (value) => decimal(value).lte('999999999999.99'),
   'Land area must be at most 999999999999.99.',
+);
+const wastageArea = money.refine(
+  (value) => decimal(value).gte(0) && decimal(value).lte('999999999999.99'),
+  'Wastage area must be between zero and 999999999999.99.',
 );
 
 async function configureProjectSeller(
@@ -120,21 +126,21 @@ const projectBody = z
       .default('Asia/Karachi'),
     plannedPlotCount: z.number().int().min(1).max(1000000).optional(),
     purchasedArea: landArea.nullable().optional(),
+    marlaSquareFeet: z.enum(marlaStandards).nullable().optional(),
     nonPlotAreas: z
       .array(
         z
           .object({
             name: z.string().trim().min(2).max(100),
-            area: landArea,
+            area: wastageArea,
+            unit: landUnit.optional(),
           })
           .strict(),
       )
       .max(100)
       .optional(),
     plannedPlotArea: landArea.optional(),
-    plotAreaUnit: z
-      .enum(['marla', 'kanal', 'sq ft', 'sq yd', 'sq m', 'acre', 'hectare'])
-      .optional(),
+    plotAreaUnit: landUnit.optional(),
     ndcValidityDays: z.number().int().min(1).max(365).default(30),
   })
   .strict();
@@ -325,7 +331,11 @@ export function foundationRoutes(app: Express) {
         db.project.findMany({ where, ...pagination(q), orderBy: { createdAt: q.sort } }),
         db.project.count({ where }),
       ]);
-      return paged(items, total, q);
+      return paged(
+        items.map((item) => ({ ...item, landUse: projectLandUse(item) })),
+        total,
+        q,
+      );
     },
   );
   endpoint(
@@ -341,12 +351,10 @@ export function foundationRoutes(app: Express) {
     async (ctx, body) =>
       transaction(async (tx) => {
         requireState(
-          [body.plannedPlotCount, body.plannedPlotArea, body.plotAreaUnit].every(
-            (value) => value === undefined,
-          ) ||
-            [body.plannedPlotCount, body.plannedPlotArea, body.plotAreaUnit].every(
-              (value) => value !== undefined,
-            ),
+          (body.plannedPlotCount === undefined && body.plannedPlotArea === undefined) ||
+            (body.plannedPlotCount !== undefined &&
+              body.plannedPlotArea !== undefined &&
+              body.plotAreaUnit),
           'PLOT_PLAN_INCOMPLETE',
           'Enter the planned plot count, total area and area unit together.',
           422,
@@ -357,6 +365,7 @@ export function foundationRoutes(app: Express) {
           plannedPlotArea: body.plannedPlotArea ?? null,
           plotAreaUnit: body.plotAreaUnit ?? null,
           nonPlotAreas: body.nonPlotAreas ?? [],
+          marlaSquareFeet: body.marlaSquareFeet ?? null,
         });
         const gallery = await requireGalleryImages(tx, ctx, body, 'PROJECT');
         for (const item of body.featureImages) {
@@ -383,7 +392,8 @@ export function foundationRoutes(app: Express) {
         await defaultAccounts(tx, project.id);
         await configureProjectSeller(tx, ctx, project.id, seller);
         await audit(tx, { ...ctx, projectId: project.id }, 'project.created', project.id);
-        return tx.project.findUniqueOrThrow({ where: { id: project.id } });
+        const saved = await tx.project.findUniqueOrThrow({ where: { id: project.id } });
+        return { ...saved, landUse: projectLandUse(saved, 0) };
       }),
   );
   endpoint(
@@ -410,41 +420,64 @@ export function foundationRoutes(app: Express) {
       transaction(async (tx) => {
         await lock(tx, 'Project', ctx.projectId);
         const current = found(await tx.project.findUnique({ where: { id: ctx.projectId } }));
-        const plannedPlotCount = body.plannedPlotCount ?? current.plannedPlotCount;
-        const plannedPlotArea = body.plannedPlotArea ?? current.plannedPlotArea;
-        const plotAreaUnit = body.plotAreaUnit ?? current.plotAreaUnit;
-        requireProjectLandUse({
+        const plan = {
           purchasedArea:
             body.purchasedArea === undefined ? current.purchasedArea : body.purchasedArea,
-          plannedPlotArea,
-          plotAreaUnit,
+          plannedPlotCount: body.plannedPlotCount ?? current.plannedPlotCount,
+          plannedPlotArea: body.plannedPlotArea ?? current.plannedPlotArea,
+          plotAreaUnit: body.plotAreaUnit ?? current.plotAreaUnit,
           nonPlotAreas: body.nonPlotAreas ?? current.nonPlotAreas,
-        });
-        if (
-          body.plotAreaUnit &&
-          body.plotAreaUnit !== current.plotAreaUnit &&
-          (current.purchasedArea !== null || (current.nonPlotAreas as unknown[]).length)
-        )
+          marlaSquareFeet:
+            body.marlaSquareFeet === undefined ? current.marlaSquareFeet : body.marlaSquareFeet,
+        };
+        const unitChanged = plan.plotAreaUnit !== current.plotAreaUnit;
+        if (unitChanged && current.plotAreaUnit) {
           requireState(
-            body.purchasedArea !== undefined && body.nonPlotAreas !== undefined,
+            (current.purchasedArea === null || body.purchasedArea !== undefined) &&
+              (current.plannedPlotArea === null || body.plannedPlotArea !== undefined) &&
+              (!(Array.isArray(current.nonPlotAreas) && current.nonPlotAreas.length) ||
+                (body.nonPlotAreas !== undefined &&
+                  body.nonPlotAreas.every((entry) => entry.unit))),
             'LAND_AREA_UNIT_CHANGE',
-            'Re-enter purchased land and every non-plot allocation when changing the project area unit.',
+            'Re-enter the total and planned areas in the new project unit and confirm the unit of every wastage entry.',
             422,
           );
-        requireState(
-          [plannedPlotCount, plannedPlotArea, plotAreaUnit].every((value) => value === null) ||
-            [plannedPlotCount, plannedPlotArea, plotAreaUnit].every((value) => value !== null),
-          'PLOT_PLAN_INCOMPLETE',
-          'Enter the planned plot count, total area and area unit together.',
-          422,
-        );
-        if (plannedPlotCount !== null && plannedPlotArea !== null && plotAreaUnit !== null)
+        }
+        const landChanged =
+          unitChanged ||
+          plan.marlaSquareFeet !== current.marlaSquareFeet ||
+          (plan.purchasedArea === null
+            ? current.purchasedArea !== null
+            : !current.purchasedArea?.eq(plan.purchasedArea)) ||
+          !isDeepStrictEqual(plan.nonPlotAreas, current.nonPlotAreas);
+        const planChanged =
+          plan.plannedPlotCount !== current.plannedPlotCount ||
+          (plan.plannedPlotArea !== null && !current.plannedPlotArea?.eq(plan.plannedPlotArea));
+        if (landChanged) requireProjectLandUse(plan);
+        if (landChanged || planChanged) {
+          requireState(
+            (plan.plannedPlotCount === null && plan.plannedPlotArea === null) ||
+              (plan.plannedPlotCount !== null &&
+                plan.plannedPlotArea !== null &&
+                plan.plotAreaUnit),
+            'PLOT_PLAN_INCOMPLETE',
+            'Enter the planned plot count, total area and area unit together.',
+            422,
+          );
+          const currentNet = landTotals(current).net;
+          const nextNet = landTotals(plan).net;
+          const releasesArea =
+            !unitChanged &&
+            !planChanged &&
+            plan.marlaSquareFeet === current.marlaSquareFeet &&
+            currentNet &&
+            nextNet?.gte(currentNet);
           await requirePlotCapacity(tx, ctx.projectId, [], {
-            plan: { plannedPlotCount, plannedPlotArea, plotAreaUnit },
-            // Legacy or mixed-unit plots must be corrected individually. Saving
-            // the project must not relabel their areas or prevent that repair.
-            allowUnmatchedPlots: true,
+            plan,
+            allowUnmatchedPlots:
+              !landChanged || plan.purchasedArea === null || Boolean(releasesArea),
           });
+        }
         if (body.currency && body.currency !== current.currency) {
           const history = await Promise.all([
             tx.unit.count({ where: { projectId: ctx.projectId } }),
@@ -475,7 +508,11 @@ export function foundationRoutes(app: Express) {
         });
         await configureProjectSeller(tx, ctx, project.id, seller);
         await audit(tx, ctx, 'project.updated', project.id, body);
-        return tx.project.findUniqueOrThrow({ where: { id: project.id } });
+        const saved = await tx.project.findUniqueOrThrow({ where: { id: project.id } });
+        return {
+          ...saved,
+          landUse: (await plotCapacity(tx, ctx.projectId, { plan: saved })).landUse,
+        };
       }),
   );
   endpoint(
@@ -499,7 +536,7 @@ export function foundationRoutes(app: Express) {
       return {
         ...project,
         availableProperties,
-        landUse: projectLandUse(project),
+        landUse: (await plotCapacity(db, ctx.projectId, { plan: project })).landUse,
       };
     },
   );

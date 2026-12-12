@@ -85,19 +85,19 @@ export async function customerStatement(ctx: Context, bookingId: string) {
     metrics: [
       { label: 'Contract value', amount: position.total },
       { label: 'Verified payments', amount: position.paid },
-      { label: 'Scheduled balance', amount: position.outstanding, emphasis: true },
+      { label: 'Remaining balance', amount: position.outstanding, emphasis: true },
     ],
     notes: [
       'Balances cover the whole booking, including joint ownership. The payment history below shows only payments made through your linked customer profiles.',
       booking.status === 'CANCELLED'
         ? 'CANCELLED BOOKING: These amounts are historical, not a payment demand. Contact the office for cancellation or refund details.'
         : 'Only verified payments reduce balances. Pending, rejected, bounced and reversed payments do not reduce the amount due.',
-      `Overdue installments: ${booking.unit.project.currency} ${statementMoney(position.overdue)}. Unallocated advance credit: ${booking.unit.project.currency} ${statementMoney(position.advanceCredit)}.`,
+      `Overdue installments: ${booking.unit.project.currency} ${statementMoney(position.overdue)}. Unadjusted advance credit: ${booking.unit.project.currency} ${statementMoney(position.advanceCredit)}.`,
     ],
     sections: [
       {
-        title: 'Installment schedule',
-        description: 'Your current schedule, including verified allocations against each payment.',
+        title: 'Installment plan',
+        description: 'See each installment and how much has been paid.',
         columns: [
           { key: 'date', label: 'Due date', type: 'date', width: 68 },
           { key: 'label', label: 'Installment', width: 104 },
@@ -109,7 +109,7 @@ export async function customerStatement(ctx: Context, bookingId: string) {
           const amounts = installmentAmounts(i);
           return {
             date: i.dueDate.toISOString().slice(0, 10),
-            label: i.label,
+            label: i.label === 'Down payment' ? 'Advance payment' : i.label,
             amount: amounts.amount,
             paid: amounts.paid,
             outstanding: amounts.outstanding,

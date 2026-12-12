@@ -201,6 +201,7 @@ model Project {
   timezone            String                @default("Asia/Karachi")
   plannedPlotCount    Int?
   purchasedArea       Decimal?              @db.Decimal(14, 2)
+  marlaSquareFeet     String?
   nonPlotAreas        Json                  @default("[]")
   defaultSellerId     String?               @db.Uuid
   defaultSeller       Vendor?               @relation("ProjectDefaultSeller", fields: [defaultSellerId], references: [id], onDelete: SetNull)
@@ -976,6 +977,8 @@ model Expense {
   incurredAt           DateTime
   method               String
   transactionReference String?
+  paidTo               String?
+  documentId           String?           @db.Uuid
   status               String            @default("POSTED")
   journalId            String            @unique @db.Uuid
   reversalId           String?           @unique @db.Uuid
@@ -989,11 +992,13 @@ model Expense {
   paymentAccount       Account           @relation("ExpensePaymentAccount", fields: [paymentAccountId], references: [id], onDelete: Restrict)
   journal              Journal           @relation("ExpenseJournal", fields: [journalId], references: [id], onDelete: Restrict)
   reversal             Journal?          @relation("ExpenseReversal", fields: [reversalId], references: [id], onDelete: Restrict)
+  document             Document?         @relation(fields: [documentId], references: [id], onDelete: SetNull)
 
   @@index([projectId, incurredAt])
   @@index([unitId])
   @@index([purchaseId])
   @@index([expenseAccountId])
+  @@index([documentId])
 }
 
 model Partner {
@@ -1039,6 +1044,7 @@ model CapitalTransaction {
 }
 
 model Document {
+  expenses            Expense[]
   allProjectCustomers Boolean   @default(false)
   portalVisible       Boolean   @default(false)
   id                  String    @id @default(uuid()) @db.Uuid

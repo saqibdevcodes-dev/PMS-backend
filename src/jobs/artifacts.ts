@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { db, transaction, lock } from '../database/client.js';
-import { report, reportQuery } from '../modules/reports/service.js';
+import { financialReports, report, reportQuery } from '../modules/reports/service.js';
 import { putObject } from '../integrations/storage.js';
 import { found, requireState } from '../common/errors.js';
 import { emailUser, webLink } from '../common/notifications.js';
@@ -43,17 +43,7 @@ export async function generateArtifact(jobId: string) {
     );
     if (job.kind === 'REPORT') {
       const q = z.object({ report: reportQuery }).parse(job.payload).report;
-      if (
-        [
-          'ledger',
-          'vendor-ledger',
-          'cash-book',
-          'bank-book',
-          'trial-balance',
-          'income-statement',
-          'balance-sheet',
-        ].includes(q.kind)
-      )
+      if (financialReports.has(q.kind))
         requireState(
           grants.has('finance.read'),
           'EXPORT_ACCESS_REVOKED',
@@ -94,6 +84,11 @@ export async function generateArtifact(jobId: string) {
                 currency: result.currency,
                 timezone: branding.timezone,
                 filters: input.report,
+                ...(['inventory', 'inventory-report', 'inventory-valuation-fifo'].includes(
+                  input.report.kind,
+                ) && Object.keys(result.summary).length
+                  ? { landSummary: result.summary }
+                  : {}),
               });
         mime = 'application/pdf';
       }
@@ -147,7 +142,7 @@ export async function generateArtifact(jobId: string) {
         tx,
         job.createdBy,
         job.kind === 'REPORT' ? 'Your report is ready' : 'Your document is ready',
-        `Your requested ${job.kind === 'REPORT' ? 'report' : 'document'} has been generated.\nJob reference: ${job.id}\n\nSign in to download it securely: ${webLink()}`,
+        `Sign in to download your ${job.kind === 'REPORT' ? 'report' : 'document'}: ${webLink()}\n\nDownload reference: ${job.id}`,
       );
     });
   } catch (error) {

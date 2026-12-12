@@ -6,7 +6,7 @@ import { db, transaction, lock, type Tx } from '../../database/client.js';
 import type { Context } from '../../common/context.js';
 import { endpoint, uuid, id, pageQuery, pagination, paged } from '../../common/http.js';
 import { positiveMoney, money, sum, decimal } from '../../common/money.js';
-import { found, requireState } from '../../common/errors.js';
+import { AppError, found, requireState } from '../../common/errors.js';
 import { audit, reference } from '../../common/operations.js';
 import { postJournal, reverseJournal, type PostingLine } from './service.js';
 import { unitState, scopedUnit, requireUncommittedUnit } from '../inventory/service.js';
@@ -34,13 +34,14 @@ const body = z
     taxes: money.default('0'),
     legalFees: money.default('0'),
     brokerage: money.default('0'),
-    otherCosts: money.default('0'),
-    expenseItems: z.array(expenseItemSchema).default([]),
+    otherCosts: money.optional(),
+    expenseItems: z.array(expenseItemSchema).optional(),
     fileReference: z.string().trim().min(2).max(100),
     notes: z.string().trim().max(2000).default(''),
   })
   .strict();
 const createBody = body.extend({ unit: unitBody.optional() });
+const expenseMoved = 'Record new expenses through the Expenses page.';
 const include = {
   vendor: { select: { id: true, name: true, phone: true } },
   unit: {
@@ -91,7 +92,7 @@ async function validate(tx: Tx, ctx: Context, input: z.infer<typeof body>, curre
   if (input.dealerId) {
     found(await tx.dealer.findFirst({ where: { id: input.dealerId, projectId: ctx.projectId } }));
   }
-  const expenseItems = input.expenseItems.map((item) => ({
+  const expenseItems = (input.expenseItems ?? []).map((item) => ({
     ...item,
     id: item.id || crypto.randomUUID(),
   }));
@@ -102,7 +103,9 @@ async function validate(tx: Tx, ctx: Context, input: z.infer<typeof body>, curre
     422,
   );
   const renovationExpenseSum = sum(expenseItems.map((item) => item.amount));
-  const combinedOtherCosts = decimal(input.otherCosts).plus(renovationExpenseSum).toFixed(2);
+  const combinedOtherCosts = decimal(input.otherCosts ?? 0)
+    .plus(renovationExpenseSum)
+    .toFixed(2);
   const total = sum([
     input.price,
     input.taxes,
@@ -221,6 +224,12 @@ export function purchaseRoutes(app: Express) {
         await lock(tx, 'Project', ctx.projectId);
         const { unit: newUnit, ...purchaseInput } = input;
         requireState(
+          !input.expenseItems?.length && decimal(input.otherCosts ?? 0).isZero(),
+          'EXPENSE_WORKFLOW_MOVED',
+          expenseMoved,
+          422,
+        );
+        requireState(
           !newUnit || !purchaseInput.unitId,
           'PROPERTY_SELECTION_CONFLICT',
           'Choose either an existing property or enter a new property.',
@@ -255,11 +264,11 @@ export function purchaseRoutes(app: Express) {
           const project = found(
             await tx.project.findUnique({
               where: { id: ctx.projectId },
-              select: { plannedPlotCount: true },
+              select: { plannedPlotCount: true, purchasedArea: true },
             }),
           );
           requireState(
-            project.plannedPlotCount === null,
+            project.plannedPlotCount === null && project.purchasedArea === null,
             'PROPERTY_DETAILS_REQUIRED',
             'Enter the property number, type and area before saving this purchase.',
             422,
@@ -319,8 +328,26 @@ export function purchaseRoutes(app: Express) {
           'PURCHASE_LOCKED',
           'Posted or voided purchases cannot be edited. Reverse an incorrect posting before creating a replacement.',
         );
-        requireSavedExpenses(current, input);
-        const values = await validate(tx, ctx, input, current.id);
+        const saved = z.array(expenseItemSchema).parse(current.expenseItems);
+        const legacyItems = saved.map((item, index) => ({
+          ...item,
+          id: item.id || 'expense-' + index,
+        }));
+        const otherCosts = current.otherCosts.minus(sum(saved.map(({ amount }) => amount)));
+        const draft = {
+          ...input,
+          expenseItems: input.expenseItems ?? legacyItems,
+          otherCosts: input.otherCosts ?? otherCosts.toFixed(2),
+        };
+        requireSavedExpenses(current, draft);
+        requireState(
+          draft.expenseItems.length === saved.length && otherCosts.eq(draft.otherCosts),
+          'EXPENSE_WORKFLOW_MOVED',
+          expenseMoved,
+          422,
+        );
+        const values = await validate(tx, ctx, draft, current.id);
+        values.expenseItems = current.expenseItems as typeof values.expenseItems;
         const result = await tx.propertyPurchase.update({
           where: { id: current.id },
           data: values,
@@ -336,128 +363,20 @@ export function purchaseRoutes(app: Express) {
     root + '/:id/expenses',
     {
       permission: 'finance.post',
-      summary: 'Edit property acquisition expenses until the sale is confirmed',
-      body: z
-        .object({
-          expenseItems: z.array(expenseItemSchema).default([]),
-          taxes: money.optional(),
-          legalFees: money.optional(),
-          brokerage: money.optional(),
-          otherCosts: money.optional(),
-          notes: z.string().trim().max(2000).optional(),
-          expectedUpdatedAt: z.iso.datetime().optional(),
-        })
-        .strict(),
+      summary: 'Historical acquisition expenses are read-only',
+      body: z.looseObject({}),
     },
-    async (ctx, input, _q, req) =>
-      transaction(async (tx) => {
-        await lock(tx, 'Project', ctx.projectId);
-        const current = found(
-          await tx.propertyPurchase.findFirst({
-            where: { id: id(req), projectId: ctx.projectId },
-            include,
-          }),
-        );
-        requireState(
-          current.status !== 'VOIDED',
-          'PURCHASE_EXPENSES_LOCKED',
-          'Voided purchases cannot be edited.',
-          422,
-        );
-        if (current.unitId) {
-          const unit = await scopedUnit(tx, ctx, current.unitId);
-          requireState(
-            unit.status !== 'SOLD' &&
-              !(await tx.booking.count({ where: { unitId: unit.id, status: 'CONFIRMED' } })),
-            'PROPERTY_SOLD',
-            'Expenses are locked once the property is sold and closed.',
-            422,
-          );
-        }
-        requireState(
-          !input.expectedUpdatedAt || current.updatedAt.toISOString() === input.expectedUpdatedAt,
-          'PURCHASE_CHANGED',
-          'The property costs changed. Refresh and review them before saving.',
-          409,
-        );
-
-        const previousItems = z.array(expenseItemSchema).safeParse(current.expenseItems);
-        requireSavedExpenses(current, input);
-        const previousExpenseTotal = previousItems.success
-          ? sum(previousItems.data.map((item) => item.amount))
-          : decimal(0);
-        const baseOtherCosts =
-          input.otherCosts === undefined
-            ? decimal(current.otherCosts).minus(previousExpenseTotal)
-            : decimal(input.otherCosts);
-        requireState(
-          baseOtherCosts.gte(0),
-          'PURCHASE_COST_INVALID',
-          'The existing property cost breakdown is invalid. Review the purchase draft.',
-          422,
-        );
-
-        const expenseItems = input.expenseItems.map((item) => ({
-          ...item,
-          id: item.id || crypto.randomUUID(),
-        }));
-        const expenseTotal = sum(expenseItems.map((item) => item.amount));
-        const otherCosts = baseOtherCosts.plus(expenseTotal);
-        const taxes = input.taxes ?? current.taxes;
-        const legalFees = input.legalFees ?? current.legalFees;
-        const brokerage = input.brokerage ?? current.brokerage;
-        const total = sum([current.price, taxes, legalFees, brokerage, otherCosts]);
-        requireState(
-          total.lt('10000000000000000'),
-          'AMOUNT_TOO_LARGE',
-          'The total acquisition cost is too large.',
-          422,
-        );
-
-        const difference = total.minus(current.total);
-        let adjustmentJournalId: string | null = null;
-        if (current.status === 'POSTED' && !difference.isZero()) {
-          const accounts = await purchaseAccounts(tx, ctx.projectId);
-          const amount = difference.abs();
-          const adjustment = await postJournal(tx, ctx, {
-            source: 'PROPERTY_PURCHASE_EXPENSE_ADJUSTMENT',
-            sourceId: current.id,
-            description: `${current.reference}: acquisition expense adjustment`,
-            lines: difference.gt(0)
-              ? [
-                  { accountId: accounts.inventory, debit: amount, credit: '0' },
-                  { accountId: accounts.other, debit: '0', credit: amount },
-                ]
-              : [
-                  { accountId: accounts.other, debit: amount, credit: '0' },
-                  { accountId: accounts.inventory, debit: '0', credit: amount },
-                ],
-          });
-          adjustmentJournalId = adjustment.id;
-        }
-        const result = await tx.propertyPurchase.update({
-          where: { id: current.id },
-          data: {
-            expenseItems,
-            taxes,
-            legalFees,
-            brokerage,
-            otherCosts,
-            total,
-            ...(input.notes === undefined ? {} : { notes: input.notes }),
-          },
-          include,
-        });
-        await audit(tx, ctx, 'purchase.expenses_updated', result.id, {
-          expenseItems: expenseItems.length,
-          expenseTotal: expenseTotal.toFixed(2),
-          total: result.total.toFixed(2),
-          difference: difference.toFixed(2),
-          adjustmentJournalId,
-        });
-        return result;
-      }),
+    async (ctx, _body, _query, req) => {
+      found(
+        await db.propertyPurchase.findFirst({
+          where: { id: id(req), projectId: ctx.projectId },
+          select: { id: true },
+        }),
+      );
+      throw new AppError(409, 'EXPENSE_WORKFLOW_MOVED', expenseMoved);
+    },
   );
+
   endpoint(
     app,
     'post',
@@ -642,11 +561,11 @@ export function purchaseRoutes(app: Express) {
           const project = found(
             await tx.project.findUnique({
               where: { id: ctx.projectId },
-              select: { plannedPlotCount: true },
+              select: { plannedPlotCount: true, purchasedArea: true },
             }),
           );
           requireState(
-            project.plannedPlotCount === null,
+            project.plannedPlotCount === null && project.purchasedArea === null,
             'PROPERTY_DETAILS_REQUIRED',
             'Link a property with its number, type and area before listing this purchase.',
             422,

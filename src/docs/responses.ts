@@ -13,6 +13,54 @@ const pagination = object({ page: num, limit: num, total: num, totalPages: num }
 const paged = (name: string) => object({ items: array(ref(name)), pagination });
 const result = (key: string) => object({ [key]: bool });
 export function responseSchema(path: string, method: string, hasPagination: boolean): Schema {
+  if (path.endsWith('/expense-settings')) {
+    const categories = array(
+      object({
+        name: str,
+        appliesTo: { type: 'string', enum: ['GENERAL', 'PROPERTY', 'BOTH'] },
+        accountId: { type: ['string', 'null'] },
+      }),
+    );
+    return method === 'get'
+      ? object({
+          categories,
+          cash: { anyOf: [object({ id: str, name: str }), { type: 'null' }] },
+          banks: array(object({ accountId: str, name: str })),
+          recordedCategories: array(str),
+        })
+      : object({ categories });
+  }
+  if (path.endsWith('/expense-history'))
+    return object({
+      items: array(
+        object({
+          id: str,
+          reference: str,
+          date: str,
+          status: str,
+          amount: ref('Money'),
+          unit: { anyOf: [object({ number: str }), { type: 'null' }] },
+          items: array({ type: 'object' }),
+        }),
+      ),
+      pagination,
+    });
+  if (path === '/projects/:projectId/expenses' && method === 'get')
+    return object({
+      items: array({
+        allOf: [
+          ref('Expense'),
+          object({ expenseType: { type: 'string', enum: ['GENERAL', 'PROPERTY'] } }),
+        ],
+      }),
+      pagination,
+      summary: object({
+        total: ref('Money'),
+        property: ref('Money'),
+        general: ref('Money'),
+        today: ref('Money'),
+      }),
+    });
   if (path.endsWith('/installments/:id/payment')) return ref('Payment');
   if (path.endsWith('/portal/resend-credentials')) return object({ queued: bool, email: str });
   if (/\/(login|refresh)$/.test(path)) {
@@ -308,26 +356,54 @@ export function responseSchema(path: string, method: string, hasPagination: bool
         }
       : item;
   }
+  const nullableText = { type: ['string', 'null'] };
+  const landUse = object({
+    configured: bool,
+    needsReview: bool,
+    purchasedArea: nullableText,
+    nonPlotArea: nullableText,
+    netPlotArea: nullableText,
+    plannedPlotArea: nullableText,
+    unallocatedArea: nullableText,
+    allocatedArea: nullableText,
+    remainingAvailableArea: nullableText,
+    wastagePercentage: nullableText,
+    areaUnit: nullableText,
+    marlaSquareFeet: nullableText,
+    allocations: array(
+      object({ name: str, area: { type: ['string', 'number'] }, unit: nullableText }),
+    ),
+  });
+  const landProject = { allOf: [ref('Project'), object({ landUse })] };
   if (path === '/projects/:projectId' && method === 'get')
     return {
       allOf: [
-        ref('Project'),
-        object({
-          availableProperties: num,
-          _count: object({ units: num, plans: num }),
-          landUse: object({
-            configured: bool,
-            purchasedArea: { type: ['string', 'null'] },
-            nonPlotArea: str,
-            netPlotArea: { type: ['string', 'null'] },
-            plannedPlotArea: { type: ['string', 'null'] },
-            unallocatedArea: { type: ['string', 'null'] },
-            areaUnit: { type: ['string', 'null'] },
-            allocations: array(object({ name: str, area: str })),
-          }),
-        }),
+        landProject,
+        object({ availableProperties: num, _count: object({ units: num, plans: num }) }),
       ],
     };
+  if (
+    (path === '/projects/:projectId' && method === 'patch') ||
+    (path === '/projects' && method === 'post')
+  )
+    return landProject;
+  if (path === '/projects' && method === 'get')
+    return object({ items: array(landProject), pagination });
+  if (path === '/projects/:projectId/plot-capacity')
+    return object({
+      configured: bool,
+      plannedPlotCount: { type: ['integer', 'null'] },
+      plannedPlotArea: nullableText,
+      plotAreaUnit: nullableText,
+      usedPlotCount: num,
+      usedPlotArea: nullableText,
+      remainingPlotCount: { type: ['integer', 'null'] },
+      remainingPlotArea: nullableText,
+      unmatchedPlotCount: num,
+      unmatchedUnits: array(str),
+      landUse,
+      needsReview: bool,
+    });
   const resources: Record<string, string> = {
     users: 'User',
     roles: 'Role',

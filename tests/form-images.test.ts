@@ -6,6 +6,7 @@ import request from 'supertest';
 import { ZodError } from 'zod';
 import type { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
+import ExcelJS from 'exceljs';
 
 vi.mock('../src/database/client.js', async (original) => ({
   ...(await original<typeof import('../src/database/client.js')>()),
@@ -55,6 +56,7 @@ import { salesRoutes } from '../src/modules/sales/routes.js';
 import { signedDownload, putObject } from '../src/integrations/storage.js';
 import { login, refresh } from '../src/modules/auth/service.js';
 import { workflowRoutes } from '../src/modules/workflows/routes.js';
+import { postJournal } from '../src/modules/finance/service.js';
 import { financeRoutes } from '../src/modules/finance/routes.js';
 import { reportRoutes } from '../src/modules/reports/routes.js';
 import { transferChecks, possessionChecks, handoverReceipt } from './ownership-fixtures.js';
@@ -1778,17 +1780,17 @@ describe('simplified project and payment workflows', () => {
       .patch('/api/v1' + purchasePath + '/expenses')
       .set('Authorization', 'Bearer staff')
       .send({ expenseItems: [], taxes: '25.00' });
-    expect(editBooked.status, editBooked.text).toBe(200);
-    expect(decimal(editBooked.body.data.taxes).toFixed(2)).toBe('25.00');
+    expect(editBooked.status, editBooked.text).toBe(409);
+    expect(editBooked.body.code).toBe('EXPENSE_WORKFLOW_MOVED');
     await db.unit.update({ where: { id: unit.id }, data: { status: 'SOLD' } });
     const editSold = await request(app)
       .patch('/api/v1' + purchasePath + '/expenses')
       .set('Authorization', 'Bearer staff')
       .send({ expenseItems: [], taxes: '30.00' });
-    expect(editSold.status, editSold.text).toBe(422);
-    expect(editSold.body.code).toBe('PROPERTY_SOLD');
+    expect(editSold.status, editSold.text).toBe(409);
+    expect(editSold.body.code).toBe('EXPENSE_WORKFLOW_MOVED');
   });
-  it('posts and reverses acquisition costs with balanced expense adjustments', async () => {
+  it('preserves historical acquisition costs and reverses their original journals', async () => {
     const project = await post('/projects').send({ name: 'Acquisitions', location: 'Lahore' });
     const pid = project.body.data.id;
     const base = '/projects/' + pid;
@@ -1808,48 +1810,47 @@ describe('simplified project and payment workflows', () => {
       taxes: '10000.20',
       legalFees: '5000.30',
       brokerage: '500.40',
-      otherCosts: '20.50',
       fileReference: 'DEED-100',
     };
+    const rejectedCreate = await post(base + '/property-purchases').send({
+      ...input,
+      otherCosts: '20.50',
+    });
+    expect(rejectedCreate.body.code).toBe('EXPENSE_WORKFLOW_MOVED');
     const created = await post(base + '/property-purchases').send(input);
     expect(created.status, created.text).toBe(201);
     const purchase = created.body.data;
-    expect(decimal(purchase.total).toFixed(2)).toBe('1015521.50');
+    expect(decimal(purchase.total).toFixed(2)).toBe('1015501.00');
     expect(purchase.status).toBe('DRAFT');
     expect(await db.journal.count({ where: { projectId: pid } })).toBe(0);
     const url = base + '/property-purchases/' + purchase.id;
-    const expenses = await request(app)
-      .patch('/api/v1' + url + '/expenses')
-      .set('Authorization', 'Bearer staff')
-      .send({
-        expenseItems: [
-          { name: 'Boundary wall repairs', category: 'Renovation & Building', amount: '1000.00' },
-        ],
-        notes: 'Expense draft saved before finalization',
-      });
-    expect(expenses.status, expenses.text).toBe(200);
-    expect(expenses.body.data).toMatchObject({
-      status: 'DRAFT',
-      notes: 'Expense draft saved before finalization',
+    const legacyItem = {
+      id: 'legacy-wall',
+      name: 'Boundary wall repairs',
+      category: 'Renovation & Building',
+      amount: '1000.00',
+    };
+    await db.propertyPurchase.update({
+      where: { id: purchase.id },
+      data: {
+        otherCosts: '1020.50',
+        total: '1016521.50',
+        expenseItems: [legacyItem],
+      },
     });
-    expect(decimal(expenses.body.data.total).toFixed(2)).toBe('1016521.50');
-    expect(expenses.body.data.expenseItems).toHaveLength(1);
-    for (const expenseItems of [
-      [],
-      [{ ...expenses.body.data.expenseItems[0], amount: '999.00' }],
-    ]) {
-      const rejected = await request(app)
-        .patch('/api/v1' + url + '/expenses')
-        .set('Authorization', 'Bearer staff')
-        .send({ expenseItems });
-      expect(rejected.status, rejected.text).toBe(409);
-      expect(rejected.body.code).toBe('SAVED_EXPENSES_LOCKED');
+    for (const expenseItems of [[], [{ ...legacyItem, amount: '999.00' }]]) {
       const draftRejected = await request(app)
         .patch('/api/v1' + url)
         .set('Authorization', 'Bearer staff')
         .send({ ...input, expenseItems });
-      expect(draftRejected.status, draftRejected.text).toBe(409);
+      expect(draftRejected.body.code).toBe('SAVED_EXPENSES_LOCKED');
     }
+    const history = await get(base + '/expense-history?source=PURCHASE');
+    expect(history.status, history.text).toBe(200);
+    expect(history.body.data.items).toEqual([
+      expect.objectContaining({ id: purchase.id, items: [legacyItem] }),
+    ]);
+
     expect(
       (await get('/projects/' + projectId + '/property-purchases/' + purchase.id)).status,
     ).toBe(404);
@@ -1867,9 +1868,10 @@ describe('simplified project and payment workflows', () => {
       .send({
         ...input,
         title: 'Reviewed acquisition',
-        expenseItems: expenses.body.data.expenseItems,
       });
     expect(changed.status, changed.text).toBe(200);
+    expect(changed.body.data.expenseItems).toEqual([legacyItem]);
+    expect(decimal(changed.body.data.total).toFixed(2)).toBe('1016521.50');
     expect(
       (
         await post(url + '/post').send({
@@ -1885,40 +1887,44 @@ describe('simplified project and payment workflows', () => {
     const posted = await post(url + '/post').send(confirmation);
     expect(posted.status, posted.text).toBe(200);
     expect(posted.body.data.status).toBe('POSTED');
-    const revised = await request(app)
+    const revise = await request(app)
       .patch('/api/v1' + url + '/expenses')
       .set('Authorization', 'Bearer staff')
-      .send({
-        expenseItems: [
-          ...expenses.body.data.expenseItems,
-          { name: 'Additional repairs', amount: '1000.00' },
-        ],
-        expectedUpdatedAt: posted.body.data.updatedAt,
-      });
-    expect(revised.status, revised.text).toBe(200);
-    expect(decimal(revised.body.data.total).toFixed(2)).toBe('1017521.50');
-    expect(
-      (
-        await post(url + '/post').send({
-          expectedTotal: revised.body.data.total,
-          expectedUpdatedAt: revised.body.data.updatedAt,
-        })
-      ).body.data.journalId,
-    ).toBe(posted.body.data.journalId);
-    const adjustment = await db.journal.findFirstOrThrow({
-      where: { source: 'PROPERTY_PURCHASE_EXPENSE_ADJUSTMENT', sourceId: purchase.id },
-      include: { lines: { include: { account: true } } },
+      .send({ expenseItems: [legacyItem, { name: 'Additional repairs', amount: '1000.00' }] });
+    expect(revise.body.code).toBe('EXPENSE_WORKFLOW_MOVED');
+    expect((await post(url + '/post').send(confirmation)).body.data.journalId).toBe(
+      posted.body.data.journalId,
+    );
+    const accounts = await db.account.findMany({
+      where: {
+        projectId: pid,
+        code: { in: ['SYS-ACQUISITION-ACCRUALS', 'SYS-PROPERTY-INVENTORY'] },
+      },
     });
-    expect(
-      adjustment.lines
-        .find((line) => line.account.code === 'SYS-ACQUISITION-ACCRUALS')
-        ?.credit.toFixed(2),
-    ).toBe('1000.00');
-    expect(
-      adjustment.lines
-        .find((line) => line.account.code === 'SYS-PROPERTY-INVENTORY')
-        ?.debit.toFixed(2),
-    ).toBe('1000.00');
+    const adjustment = await db.$transaction((tx) =>
+      postJournal(
+        tx,
+        { ...context(), projectId: pid },
+        {
+          source: 'PROPERTY_PURCHASE_EXPENSE_ADJUSTMENT',
+          sourceId: purchase.id,
+          description: 'Historical acquisition adjustment',
+          lines: [
+            {
+              accountId: accounts.find(({ code }) => code === 'SYS-PROPERTY-INVENTORY')!.id,
+              debit: '1000.00',
+              credit: '0',
+            },
+            {
+              accountId: accounts.find(({ code }) => code === 'SYS-ACQUISITION-ACCRUALS')!.id,
+              debit: '0',
+              credit: '1000.00',
+            },
+          ],
+        },
+      ),
+    );
+
     const journal = await db.journal.findUniqueOrThrow({
       where: { id: posted.body.data.journalId },
       include: { lines: { include: { account: true } } },
@@ -2365,6 +2371,83 @@ describe('retired hold migration with existing records', () => {
 });
 
 describe('integrated supplier, expense and partner accounting', () => {
+  it('uses the project cash default, category mappings and private expense attachments', async () => {
+    const project = await post('/projects').send({
+      name: 'Shop expense settings',
+      location: 'Lahore',
+    });
+    const pid = project.body.data.id;
+    const base = '/projects/' + pid;
+    const settings = await get(base + '/expense-settings');
+    expect(settings.status, settings.text).toBe(200);
+    const cashId = settings.body.data.cash.id;
+    const receipt = await db.document.create({
+      data: {
+        projectId: pid,
+        name: 'Receipt.pdf',
+        key: randomUUID(),
+        mime: 'application/pdf',
+        size: 10,
+        sha256: 'fixture',
+        uploadedBy: staffId,
+      },
+    });
+    const input = {
+      expenseType: 'GENERAL',
+      category: 'Food & Refreshments',
+      description: 'Tea for the office',
+      incurredAt: new Date().toISOString().slice(0, 10),
+      amount: '200.00',
+      method: 'CASH',
+      paymentAccountId: cashId,
+      documentId: receipt.id,
+    };
+    const send = (body: object) =>
+      post(base + '/expenses')
+        .set('Idempotency-Key', randomUUID())
+        .send(body);
+    const posted = await send(input);
+    expect(posted.status, posted.text).toBe(201);
+    expect(posted.body.data.documentId).toBe(receipt.id);
+    expect(posted.body.data.expenseAccount.code).toBe('SYS-OPERATING-EXPENSE');
+    const accountId = posted.body.data.expenseAccountId;
+    const bankLedger = await post(base + '/accounts').send({
+      code: 'BANK',
+      name: 'Project bank',
+      type: 'ASSET',
+    });
+    expect(bankLedger.status, bankLedger.text).toBe(200);
+    const bank = await post(base + '/bank-accounts').send({
+      accountId: bankLedger.body.data.id,
+      name: 'Project bank',
+      iban: 'PK00BANK1234',
+    });
+    expect(bank.status, bank.text).toBe(200);
+    const category = { name: 'Office supplies', appliesTo: 'GENERAL', accountId };
+    const configure = (categories: object[], token = 'staff') =>
+      request(app)
+        .patch('/api/v1' + base + '/expense-settings')
+        .set('Authorization', 'Bearer ' + token)
+        .send({ categories });
+    expect((await configure([category], 'viewer')).status).toBe(403);
+    expect((await configure([category, { ...category, name: 'OFFICE SUPPLIES' }])).status).toBe(
+      422,
+    );
+    const mapped = await configure([category]);
+    expect(mapped.status, mapped.text).toBe(200);
+    const paidByBank = await send({
+      ...input,
+      category: category.name,
+      paymentAccountId: bankLedger.body.data.id,
+      method: 'BANK_TRANSFER',
+    });
+    expect(paidByBank.status, paidByBank.text).toBe(201);
+    expect(paidByBank.body.data.expenseAccountId).toBe(accountId);
+    const list = await get(base + '/expenses?method=BANK_TRANSFER');
+    expect(list.body.data.items).toEqual([
+      expect.objectContaining({ id: paidByBank.body.data.id, document: { name: receipt.name } }),
+    ]);
+  });
   it('keeps purchase settlement, property costs and partner capital distinct', async () => {
     const projectResponse = await post('/projects').send({
       name: 'Accounting completion ' + randomUUID().slice(0, 8),
@@ -2446,33 +2529,202 @@ describe('integrated supplier, expense and partner accounting', () => {
       category: 'INDIRECT_EXPENSE',
     });
     expect(officeExpense.status, officeExpense.text).toBe(200);
-    const construction = await post(base + '/expenses').send({
-      purchaseId: purchase.id,
-      unitId: unit.id,
-      vendorId,
-      expenseAccountId: workInProgress.body.data.id,
-      paymentAccountId: cashId,
-      category: 'Construction',
-      treatment: 'CAPITALIZED',
-      description: 'Construction work on Property A',
-      amount: '500000.00',
-      incurredAt: today,
-      method: 'BANK_TRANSFER',
-      transactionReference: 'BUILD-' + randomUUID().slice(0, 8),
-    });
+    const construction = await post(base + '/expenses')
+      .set('Idempotency-Key', randomUUID())
+      .send({
+        expenseType: 'PROPERTY',
+        purchaseId: purchase.id,
+        unitId: unit.id,
+        vendorId,
+        expenseAccountId: workInProgress.body.data.id,
+        paymentAccountId: cashId,
+        category: 'Construction',
+        treatment: 'CAPITALIZED',
+        description: 'Construction work on Property A',
+        amount: '500000.00',
+        incurredAt: today,
+        method: 'CASH',
+        transactionReference: 'BUILD-' + randomUUID().slice(0, 8),
+      });
     expect(construction.status, construction.text).toBe(201);
-    const generalExpense = await post(base + '/expenses').send({
-      expenseAccountId: officeExpense.body.data.id,
-      paymentAccountId: cashId,
-      category: 'Utilities',
-      treatment: 'OPERATING',
-      description: 'Office electricity bill',
-      amount: '15000.00',
-      incurredAt: today,
-      method: 'CASH',
-    });
+    const generalExpense = await post(base + '/expenses')
+      .set('Idempotency-Key', randomUUID())
+      .send({
+        expenseType: 'GENERAL',
+        expenseAccountId: officeExpense.body.data.id,
+        paymentAccountId: cashId,
+        category: 'Utilities',
+        treatment: 'OPERATING',
+        description: 'Office electricity bill',
+        amount: '15000.00',
+        incurredAt: today,
+        method: 'CASH',
+      });
     expect(generalExpense.status, generalExpense.text).toBe(201);
     expect(generalExpense.body.data.unitId).toBeNull();
+    const common = {
+      paymentAccountId: cashId,
+      expenseAccountId: officeExpense.body.data.id,
+      incurredAt: date,
+      method: 'CASH',
+    };
+    const tea = {
+      ...common,
+      expenseType: 'GENERAL',
+      category: 'Food & Refreshments',
+      description: 'Staff tea',
+      paidTo: 'Tea shop',
+      amount: '200.00',
+    };
+    const key = randomUUID();
+    const first = await post(base + '/expenses')
+      .set('Idempotency-Key', key)
+      .send(tea);
+    expect(first.status, first.text).toBe(201);
+    expect(
+      (
+        await post(base + '/expenses')
+          .set('Idempotency-Key', key)
+          .send(tea)
+      ).body.data.id,
+    ).toBe(first.body.data.id);
+    expect(
+      (
+        await post(base + '/expenses')
+          .set('Idempotency-Key', key)
+          .send({ ...tea, amount: '201.00' })
+      ).body.code,
+    ).toBe('IDEMPOTENCY_CONFLICT');
+    const journal = await db.journal.findUniqueOrThrow({
+      where: { id: first.body.data.journalId },
+      include: { lines: true },
+    });
+    expect(journal.lines.find(({ accountId }) => accountId === cashId)?.credit.toFixed(2)).toBe(
+      '200.00',
+    );
+    expect(
+      journal.lines
+        .find(({ accountId }) => accountId === common.expenseAccountId)
+        ?.debit.toFixed(2),
+    ).toBe('200.00');
+    expect(
+      await db.journal.count({ where: { source: 'EXPENSE', sourceId: first.body.data.id } }),
+    ).toBe(1);
+    for (const item of [
+      {
+        expenseType: 'GENERAL',
+        category: 'Office Rent',
+        description: 'Office rent',
+        amount: '3000.00',
+      },
+      {
+        expenseType: 'GENERAL',
+        category: 'Labour Charges',
+        description: 'Office labour',
+        amount: '400.00',
+      },
+      {
+        expenseType: 'PROPERTY',
+        unitId: unit.id,
+        category: 'Labour Charges',
+        description: 'Property labour',
+        amount: '500.00',
+      },
+      {
+        expenseType: 'PROPERTY',
+        unitId: unit.id,
+        category: 'Repair & Maintenance',
+        description: 'Property maintenance',
+        amount: '800.00',
+      },
+    ]) {
+      const saved = await post(base + '/expenses')
+        .set('Idempotency-Key', randomUUID())
+        .send({ ...common, ...item });
+      expect(saved.status, saved.text).toBe(201);
+    }
+    const foreignUnit = await db.unit.findFirstOrThrow({ where: { projectId } });
+    for (const [path, data, status] of [
+      ['/expenses', tea, 404],
+      [base + '/expenses', { ...tea, expenseType: 'PROPERTY' }, 422],
+      [base + '/expenses', { ...tea, expenseType: 'PROPERTY', unitId: foreignUnit.id }, 404],
+      [base + '/expenses', { ...tea, unitId: unit.id }, 422],
+      [base + '/expenses', { ...tea, method: 'CHEQUE' }, 422],
+    ] as const) {
+      const result = await post(path).set('Idempotency-Key', randomUUID()).send(data);
+      expect(result.status, result.text).toBe(status);
+    }
+    const forbidden = await post(base + '/expenses', 'other')
+      .set('Idempotency-Key', randomUUID())
+      .send(tea);
+    expect(forbidden.status, forbidden.text).toBe(404);
+    const totals = await get(base + '/expenses');
+    expect(totals.status, totals.text).toBe(200);
+    expect(totals.body.data.summary).toMatchObject({
+      total: '519900.00',
+      property: '501300.00',
+      general: '18600.00',
+    });
+    const report = await get(
+      base +
+        '/reports?kind=detailed-expense-report&expenseType=GENERAL&method=CASH&search=Tea%20shop',
+    );
+    expect(report.body.data.rows).toEqual([
+      expect.objectContaining({ amount: '200.00', paidTo: 'Tea shop', expenseType: 'GENERAL' }),
+    ]);
+    const grants = ['reports.read', 'reports.export', 'finance.read'];
+    for (const key of grants)
+      await db.permission.upsert({ where: { key }, update: {}, create: { key } });
+    await db.role.create({
+      data: {
+        name: 'Expense export verifier',
+        permissions: { create: grants.map((permissionKey) => ({ permissionKey })) },
+        users: { create: { userId: staffId } },
+      },
+    });
+    const filters = {
+      kind: 'detailed-expense-report',
+      expenseType: 'GENERAL',
+      method: 'CASH',
+      search: 'Tea shop',
+    };
+    for (const format of ['xlsx', 'pdf']) {
+      const job = await post(base + '/reports/exports').send({ report: filters, format });
+      expect(job.status, job.text).toBe(202);
+      await vi.waitFor(async () => {
+        const row = await db.backgroundJob.findUniqueOrThrow({ where: { id: job.body.data.id } });
+        expect(row.status).toBe('COMPLETED');
+      }, 3000);
+      const bytes = vi
+        .mocked(putObject)
+        .mock.calls.find(([path]) => path.endsWith(job.body.data.id + '.' + format))?.[1];
+      expect(bytes).toBeTruthy();
+      if (format === 'xlsx') {
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(Uint8Array.from(bytes!).buffer);
+        const cells = JSON.stringify(workbook.worksheets[0]!.getSheetValues());
+        expect(cells).toContain('Staff tea');
+        expect(cells).not.toContain('Office rent');
+      } else expect(Buffer.from(bytes!).subarray(0, 4).toString()).toBe('%PDF');
+    }
+    const original = await post(base + '/journals/' + journal.id + '/reverse').send({
+      reason: 'Use Expenses',
+    });
+    expect(original.body.code).toBe('DOMAIN_REVERSAL_REQUIRED');
+    const reverse = await post(base + '/expenses/' + first.body.data.id + '/reverse').send({
+      reason: 'Entered twice in the source records',
+    });
+    expect(reverse.status, reverse.text).toBe(200);
+    expect(
+      (
+        await post(base + '/expenses/' + first.body.data.id + '/reverse').send({
+          reason: 'Already reversed',
+        })
+      ).body.code,
+    ).toBe('ALREADY_REVERSED');
+    expect((await get(base + '/expenses?expenseType=GENERAL')).body.data.summary.general).toBe(
+      '18400.00',
+    );
     const unchangedStatement = await get(base + `/vendors/${vendorId}/statement`);
     expect(unchangedStatement.body.data.summary.outstanding).toBe('20000000.00');
 
@@ -2501,7 +2753,7 @@ describe('integrated supplier, expense and partner accounting', () => {
       supplierOutstanding: '20000000.00',
     });
     expect(summary.body.data.expenses).toMatchObject({
-      operating: '0.00',
+      operating: '1300.00',
       capitalized: '500000.00',
     });
 

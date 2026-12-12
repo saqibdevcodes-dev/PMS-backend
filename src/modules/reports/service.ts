@@ -1,3 +1,5 @@
+import { plotCapacity } from '../inventory/capacity.js';
+import { expenseMethod, expenseSearch, expenseType } from '../finance/expense-config.js';
 import { Prisma } from '@prisma/client';
 import { DateTime } from 'luxon';
 import { z } from 'zod';
@@ -61,6 +63,34 @@ export const reportKinds = [
   'cash-flow',
   'tax-report',
 ] as const;
+export const financialReports = new Set([
+  'ledger',
+  'vendor-ledger',
+  'cash-book',
+  'bank-book',
+  'trial-balance',
+  'income-statement',
+  'balance-sheet',
+  'product-purchase-report',
+  'purchase-report',
+  'invoice-aging-purchase',
+  'purchase-order-report',
+  'detailed-purchase-report',
+  'purchase-return-report',
+  'pnl-cogs-periodic',
+  'pnl-stock-change-periodic',
+  'pnl-cogs',
+  'pnl-opening-closing-stock',
+  'productwise-profit-loss',
+  'invoicewise-profit-loss',
+  'clientwise-profit-loss',
+  'expense-report',
+  'detailed-expense-report',
+  'inventory-valuation-fifo',
+  'day-book',
+  'cash-flow',
+  'tax-report',
+]);
 export const reportQuery = z
   .object({
     kind: z.enum(reportKinds),
@@ -72,6 +102,13 @@ export const reportQuery = z
     accountId: z.uuid().optional(),
     vendorId: z.uuid().optional(),
     assignedTo: z.uuid().optional(),
+    unitId: z.uuid().optional(),
+    expenseType: expenseType.optional(),
+    category: z.string().max(100).optional(),
+    method: expenseMethod.optional(),
+    expenseStatus: z.enum(['ALL', 'POSTED', 'REVERSED']).optional(),
+    search: z.string().max(200).optional(),
+    sort: z.enum(['asc', 'desc']).optional(),
     granularity: z.enum(['daily', 'weekly', 'monthly']).optional(),
   })
   .strict()
@@ -362,9 +399,20 @@ async function queryReport(
         where: {
           projectId,
           incurredAt: dates,
-          status: 'POSTED',
+          status: q.expenseStatus === 'ALL' ? undefined : (q.expenseStatus ?? 'POSTED'),
           expenseAccountId: q.accountId,
+          unitId:
+            q.unitId ??
+            (q.expenseType === 'GENERAL'
+              ? null
+              : q.expenseType === 'PROPERTY'
+                ? { not: null }
+                : undefined),
           unit: q.phase ? { phase: q.phase } : undefined,
+          category: q.category,
+          method: q.method,
+          ...(q.expenseType === 'GENERAL' && q.unitId ? { AND: [{ unitId: null }] } : {}),
+          ...expenseSearch(q.search),
         },
         include: {
           expenseAccount: { select: { code: true, name: true } },
@@ -374,16 +422,39 @@ async function queryReport(
           vendor: { select: { name: true } },
         },
         take,
-        orderBy: { incurredAt: 'desc' },
+        orderBy: [{ incurredAt: q.sort ?? 'desc' }, { id: q.sort ?? 'desc' }],
       });
       if (q.kind === 'expense-report') {
+        requireState(
+          expenses.length <= limit,
+          'REPORT_TOO_LARGE',
+          'Narrow the date range or use a background export.',
+          422,
+        );
         const grouped = new Map<
           string,
-          { account: string; treatment: string; total: Prisma.Decimal }
+          {
+            category: string;
+            account: string;
+            treatment: string;
+            expenseType: string;
+            status: string;
+            total: Prisma.Decimal;
+          }
         >();
         for (const expense of expenses) {
-          const key = `${expense.expenseAccountId}:${expense.category}:${expense.treatment}`;
+          const expenseType = expense.unitId ? 'PROPERTY' : 'GENERAL';
+          const key = JSON.stringify([
+            expense.expenseAccountId,
+            expense.category,
+            expense.treatment,
+            expenseType,
+            expense.status,
+          ]);
           const current = grouped.get(key) ?? {
+            category: expense.category,
+            expenseType,
+            status: expense.status,
             account: expense.expenseAccount.name,
             treatment: expense.treatment,
             total: decimal(0),
@@ -391,8 +462,10 @@ async function queryReport(
           current.total = current.total.plus(expense.amount);
           grouped.set(key, current);
         }
-        return [...grouped.entries()].map(([key, item]) => ({
-          category: key.split(':')[1] ?? '',
+        return [...grouped.values()].map((item) => ({
+          category: item.category,
+          expenseType: item.expenseType,
+          status: item.status,
           accountName: item.account,
           treatment: item.treatment,
           total: item.total.toFixed(2),
@@ -406,6 +479,11 @@ async function queryReport(
         accountCode: expense.expenseAccount.code,
         accountName: expense.expenseAccount.name,
         description: expense.description,
+        expenseType: expense.unitId ? 'PROPERTY' : 'GENERAL',
+        project: project.name,
+        paidTo: expense.paidTo ?? expense.vendor?.name ?? '',
+        method: expense.method,
+        status: expense.status,
         propertyNumber: expense.unit?.number ?? '',
         purchaseReference: expense.purchase?.reference ?? '',
         supplierName: expense.vendor?.name ?? '',
@@ -432,7 +510,7 @@ async function queryReport(
         propertyStatus: purchase.unit?.status ?? '',
         uniquelyIdentified: true,
         acquisitionCost: purchase.total.toFixed(2),
-        valuationBasis: 'Specific property cost in acquisition order; pooled FIFO is not applied',
+        valuationBasis: 'Cost of each property, ordered by purchase date',
       }));
     }
     case 'sales':
@@ -470,6 +548,7 @@ async function queryReport(
               measurementUnit: true,
               status: true,
               price: true,
+              expenses: { where: { status: 'POSTED' }, select: { amount: true, treatment: true } },
               bookings: {
                 where: { status: { in: ['CONFIRMED', 'DRAFT'] } },
                 select: {
@@ -499,9 +578,10 @@ async function queryReport(
 
       return purchases.map((p) => {
         const booking = p.unit?.bookings?.[0];
+        const costs = propertyDealCosts(p.total, p.unit?.expenses ?? []);
         const extraExpenses = p.total.minus(p.price);
-        const { salePrice, netProfit, projectedProfit } = dealPosition(p.total, booking);
-        const profitCost = p.total
+        const { salePrice, netProfit, projectedProfit } = dealPosition(costs.cost, booking);
+        const profitCost = costs.cost
           .plus(booking?.brokerageFee ?? 0)
           .plus(booking?.sellingExpensesTotal ?? 0);
         const profitMargin =
@@ -527,6 +607,9 @@ async function queryReport(
           otherCosts: p.otherCosts.toFixed(2),
           totalExpenses: extraExpenses.toFixed(2),
           totalCost: p.total.toFixed(2),
+          propertyCost: costs.propertyCost.toFixed(2),
+          capitalizedExpenses: costs.capitalized.toFixed(2),
+          operatingExpenses: costs.operating.toFixed(2),
           totalDealCost: profitCost.toFixed(2),
           sellingBrokerage: booking?.brokerageFee.toFixed(2) ?? '0.00',
           sellingExpensesTotal: booking?.sellingExpensesTotal.toFixed(2) ?? '0.00',
@@ -801,6 +884,7 @@ async function queryReport(
         include: {
           unit: {
             include: {
+              expenses: { where: { status: 'POSTED' }, select: { amount: true, treatment: true } },
               bookings: {
                 where: { status: 'CONFIRMED' },
                 include: {
@@ -811,19 +895,14 @@ async function queryReport(
               },
             },
           },
-          expenses: {
-            where: { status: 'POSTED', treatment: 'CAPITALIZED' },
-            select: { amount: true },
-          },
         },
       });
       const positions = purchases
         .map((purchase) => {
           const booking = purchase.unit?.bookings[0];
           if (!booking) return null;
-          const cost = purchase.total
-            .plus(sum(purchase.expenses.map((expense) => expense.amount)))
-            .plus(booking.brokerageFee)
+          const cost = propertyDealCosts(purchase.total, purchase.unit?.expenses ?? [])
+            .cost.plus(booking.brokerageFee)
             .plus(booking.sellingExpensesTotal);
           const received = sum(booking.payments.map((payment) => payment.amount));
           return {
@@ -1053,7 +1132,7 @@ async function queryReport(
         propertyNumber: purchase.unit?.number ?? '',
         taxablePurchaseBase: purchase.price.toFixed(2),
         nonRecoverableAcquisitionTax: purchase.taxes.toFixed(2),
-        taxTreatment: 'Capitalized in property acquisition cost',
+        taxTreatment: 'Capitalized in property purchase cost',
         limitation: 'No configured sales-tax or withholding workflow exists in the current schema',
       }));
     case 'vendor-ledger':
@@ -1146,7 +1225,12 @@ async function queryReport(
 export async function report(projectId: string, q: ReportQuery, limit = 1000) {
   if (q.kind === 'customer-statement')
     return transaction((tx) => customerStatementReport(tx, projectId, q, limit));
-  const rows = await transaction((tx) => queryReport(tx, projectId, q, limit));
+  const { rows, land } = await transaction(async (tx) => ({
+    rows: await queryReport(tx, projectId, q, limit),
+    land: ['inventory', 'inventory-report', 'inventory-valuation-fifo'].includes(q.kind)
+      ? (await plotCapacity(tx, projectId)).landUse
+      : null,
+  }));
   requireState(
     rows.length <= limit,
     'REPORT_TOO_LARGE',
@@ -1154,6 +1238,18 @@ export async function report(projectId: string, q: ReportQuery, limit = 1000) {
     422,
   );
   const summary: Record<string, string | boolean> = {};
+  if (land?.configured) {
+    for (const [key, area] of Object.entries({
+      totalProjectArea: land.purchasedArea,
+      totalWastageArea: land.nonPlotArea,
+      netSaleableArea: land.netPlotArea,
+      allocatedPlotArea: land.allocatedArea,
+      remainingAvailableArea: land.remainingAvailableArea,
+    }))
+      if (area !== null) summary[key] = [area, land.areaUnit].filter(Boolean).join(' ');
+    if (land.wastagePercentage !== null) summary.wastagePercentage = land.wastagePercentage + '%';
+  }
+  if (land?.needsReview) summary.landReview = 'Check the project land and property measurements';
   if (q.kind === 'trial-balance') {
     const debit = sum(rows.map((r) => String(r.debit)));
     const credit = sum(rows.map((r) => String(r.credit)));
@@ -1187,8 +1283,12 @@ export async function report(projectId: string, q: ReportQuery, limit = 1000) {
   }
   if (q.kind === 'deal-profitability') {
     const totalBuy = sum(rows.map((r) => String(r.buyPrice || 0)));
-    const totalExp = sum(rows.map((r) => String(r.totalExpenses || 0)));
-    const totalCost = sum(rows.map((r) => String(r.totalCost || 0)));
+    const totalExp = sum(
+      rows.map((r) =>
+        decimal(String(r.totalExpenses || 0)).plus(String(r.capitalizedExpenses || 0)),
+      ),
+    );
+    const totalCost = sum(rows.map((r) => String(r.propertyCost || 0)));
     const totalSellingCosts = sum(
       rows.map((r) =>
         decimal(String(r.sellingBrokerage ?? '0')).plus(String(r.sellingExpensesTotal ?? '0')),
@@ -1197,13 +1297,7 @@ export async function report(projectId: string, q: ReportQuery, limit = 1000) {
     const soldRows = rows.filter((r) => Boolean(r.salePrice));
     const totalSales = sum(soldRows.map((r) => String(r.salePrice)));
     const soldCost = sum(
-      soldRows
-        .filter((r) => r.netProfit !== null)
-        .map((r) =>
-          decimal(String(r.totalCost))
-            .plus(String(r.sellingBrokerage ?? '0'))
-            .plus(String(r.sellingExpensesTotal ?? '0')),
-        ),
+      soldRows.filter((r) => r.netProfit !== null).map((r) => String(r.totalDealCost ?? '0')),
     );
     const netProfit = sum(soldRows.map((r) => String(r.netProfit || '0')));
     const avgMargin = soldCost.gt(0) ? netProfit.div(soldCost).mul(100).toFixed(1) : '0.0';
@@ -1230,6 +1324,20 @@ export async function report(projectId: string, q: ReportQuery, limit = 1000) {
   };
 }
 
+function propertyDealCosts(
+  acquisitionCost: Prisma.Decimal,
+  expenses: { amount: Prisma.Decimal; treatment: string }[],
+) {
+  const capitalized = sum(
+    expenses.filter(({ treatment }) => treatment === 'CAPITALIZED').map(({ amount }) => amount),
+  );
+  const operating = sum(
+    expenses.filter(({ treatment }) => treatment === 'OPERATING').map(({ amount }) => amount),
+  );
+  const propertyCost = acquisitionCost.plus(capitalized);
+  return { capitalized, operating, propertyCost, cost: propertyCost.plus(operating) };
+}
+
 export async function dealsProfitability(projectId: string) {
   return transaction(async (tx) => {
     const project = found(await tx.project.findUnique({ where: { id: projectId } }));
@@ -1251,6 +1359,7 @@ export async function dealsProfitability(projectId: string) {
             measurementUnit: true,
             status: true,
             price: true,
+            expenses: { where: { status: 'POSTED' }, select: { amount: true, treatment: true } },
             bookings: {
               where: { status: { in: ['CONFIRMED', 'DRAFT'] } },
               select: {
@@ -1280,9 +1389,10 @@ export async function dealsProfitability(projectId: string) {
 
     const deals = purchases.map((p) => {
       const booking = p.unit?.bookings?.[0];
+      const costs = propertyDealCosts(p.total, p.unit?.expenses ?? []);
       const extraExpenses = p.total.minus(p.price);
-      const { salePrice, netProfit, projectedProfit } = dealPosition(p.total, booking);
-      const profitCost = p.total
+      const { salePrice, netProfit, projectedProfit } = dealPosition(costs.cost, booking);
+      const profitCost = costs.cost
         .plus(booking?.brokerageFee ?? 0)
         .plus(booking?.sellingExpensesTotal ?? 0);
       const profitMarginPercent =
@@ -1332,6 +1442,9 @@ export async function dealsProfitability(projectId: string) {
           total: extraExpenses.toFixed(2),
         },
         totalCost: p.total.toFixed(2),
+        propertyCost: costs.propertyCost.toFixed(2),
+        capitalizedExpenses: costs.capitalized.toFixed(2),
+        operatingExpenses: costs.operating.toFixed(2),
         totalDealCost: profitCost.toFixed(2),
         sellingBrokerage: booking?.brokerageFee.toFixed(2) ?? '0.00',
         sellingExpenses: {
@@ -1376,18 +1489,14 @@ export async function dealsProfitability(projectId: string) {
     });
 
     const totalBuy = sum(deals.map((d) => d.buyPrice));
-    const totalExp = sum(deals.map((d) => d.expenses.total));
-    const totalCost = sum(deals.map((d) => d.totalCost));
+    const totalExp = sum(deals.map((d) => decimal(d.expenses.total).plus(d.capitalizedExpenses)));
+    const totalCost = sum(deals.map((d) => d.propertyCost));
     const totalSellingCosts = sum(
       deals.map((d) => decimal(d.sellingBrokerage).plus(d.sellingExpenses.total)),
     );
     const soldDeals = deals.filter((d) => d.salePrice !== null);
     const totalSales = sum(soldDeals.map((d) => d.salePrice!));
-    const soldCost = sum(
-      soldDeals
-        .filter((d) => d.netProfit !== null)
-        .map((d) => decimal(d.totalCost).plus(d.sellingBrokerage).plus(d.sellingExpenses.total)),
-    );
+    const soldCost = sum(soldDeals.filter((d) => d.netProfit !== null).map((d) => d.totalDealCost));
     const totalProfit = sum(soldDeals.map((d) => d.netProfit ?? '0'));
     const avgMargin = soldCost.gt(0) ? totalProfit.div(soldCost).mul(100).toFixed(1) : '0.0';
 

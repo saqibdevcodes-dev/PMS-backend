@@ -26,6 +26,12 @@ export async function scopedBooking(tx: Tx, ctx: Context, id: string) {
   );
 }
 export async function createBooking(ctx: Context, input: z.infer<typeof bookingInput>) {
+  requireState(
+    input.sellingExpenseItems.length === 0,
+    'EXPENSE_WORKFLOW_MOVED',
+    'Record new selling expenses through the Expenses page.',
+    422,
+  );
   return transaction(async (tx) => {
     const unit = await scopedUnit(tx, ctx, input.unitId);
     requireState(
@@ -68,13 +74,6 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
       422,
     );
     const total = basePrice.plus(unit.charges).minus(discount);
-    const sellingExpensesTotal = sum(input.sellingExpenseItems.map((item) => item.amount));
-    requireState(
-      sellingExpensesTotal.lte('9999999999999999.99'),
-      'SELLING_EXPENSES_TOO_LARGE',
-      'Selling expenses exceed the supported amount.',
-      422,
-    );
     requireState(
       !decimal(input.brokerageFee).gt(0) || Boolean(input.brokerName),
       'BROKER_NAME_REQUIRED',
@@ -118,8 +117,6 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
         dealerId: input.dealerId,
         brokerName: input.brokerName,
         brokerageFee: input.brokerageFee,
-        sellingExpenseItems: json(input.sellingExpenseItems),
-        sellingExpensesTotal,
         basePrice,
         charges: unit.charges,
         discount,
