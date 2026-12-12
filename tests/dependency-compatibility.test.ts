@@ -39,6 +39,7 @@ it('preserves streaming ExcelJS exports with the patched archive reader', async 
   await writer.commit();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(filename);
-  expect(workbook.worksheets[0].getCell('A1').value).toBe('replacement');
-  expect(workbook.worksheets[0].getCell('B1').value).toBe(42);
+  const result = workbook.getWorksheet('Archive compatibility');
+  expect(result?.getCell('A1').value).toBe('replacement');
+  expect(result?.getCell('B1').value).toBe(42);
 });
