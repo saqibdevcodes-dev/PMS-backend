@@ -25,6 +25,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Reject known incident loaders before installation
+        run: node scripts/security-check.mjs
       - name: Install locked dependencies
         run: npm ci
       - name: Prepare isolated test services
