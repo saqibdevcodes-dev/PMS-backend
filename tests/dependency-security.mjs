@@ -33,9 +33,15 @@ try {
     extractionError = error;
   }
   let escaped = false;
-  try { await access(join(root, 'extract-evil', 'escaped.txt')); escaped = true; } catch {}
+  try {
+    await access(join(root, 'extract-evil', 'escaped.txt'));
+    escaped = true;
+  } catch {
+    // The sibling path must not exist.
+  }
   assert.equal(escaped, false, 'Zip entries must not escape into a sibling directory');
-  if (!extractionError) assert.equal(await readFile(join(destination, 'safe.txt'), 'utf8'), 'valid archive member');
+  if (!extractionError)
+    assert.equal(await readFile(join(destination, 'safe.txt'), 'utf8'), 'valid archive member');
   console.log('ExcelJS round-trip and sibling-directory ZIP traversal regression passed.');
 } finally {
   await rm(root, { recursive: true, force: true });
