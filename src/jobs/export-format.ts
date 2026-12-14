@@ -13,7 +13,7 @@ export const exportPalette = {
 };
 
 const monetaryKeys =
-  /^(amount|price|basePrice|buyPrice|salePrice|sellingPrice|listedPrice|listPrice|askingPrice|taxes|legalFees|brokerage|otherCosts|charges|discount|deduction|refundable|refundAmount|debit|credit|balance|paid|outstanding|overdue|collected|unallocated|advanceCredit|downPayment|commission|promiseAmount|netIncome|netProfit|revenue|expense|assets|liabilities|equity|netSales|verifiedCollections|total|totalCost|totalBuyPrice|totalExpenses|totalInvestedCost|totalSalesRevenue|totalRealizedProfit|totalNetProfit)$/i;
+  /^(amount|price|basePrice|buyPrice|salePrice|sellingPrice|listedPrice|listPrice|askingPrice|taxes|legalFees|brokerage|otherCosts|charges|discount|deduction|refundable|refundAmount|debit|credit|balance|paid|priorPaid|outstanding|overdue|collected|unallocated|advanceCredit|downPayment|commission|promiseAmount|netIncome|netProfit|revenue|expense|assets|liabilities|equity|netSales|verifiedCollections|total|totalCost|totalBuyPrice|totalExpenses|totalInvestedCost|totalSalesRevenue|totalRealizedProfit|totalNetProfit)$/i;
 
 export type ExportColumn = {
   key: string;
@@ -63,6 +63,10 @@ const exportLabels: Record<string, string> = {
   fifoSequence: 'Purchase sequence',
   operatingExpenses: 'Running expenses',
   outstanding: 'Remaining balance',
+  priorPaid: 'Previously paid',
+  paymentStatus: 'Payment status',
+  paidTo: 'Payee',
+  ownershipTransferredOn: 'Ownership transfer date',
   supplierOutstanding: 'Amount owed to supplier',
   unallocated: 'Unadjusted payment',
   vendor: 'Supplier',

@@ -57,9 +57,24 @@ export async function generateArtifact(jobId: string) {
     const branding = await projectBranding(job.projectId);
     if (job.kind === 'REPORT') {
       const input = z
-        .object({ report: reportQuery, format: z.enum(['xlsx', 'pdf']) })
+        .object({
+          report: reportQuery,
+          format: z.enum(['xlsx', 'pdf']),
+          projectScope: z.array(z.uuid()).optional(),
+        })
         .parse(job.payload);
-      const result = await report(job.projectId, input.report, 50000);
+      if (input.projectScope) {
+        const permitted = await db.userProjectAccess.count({
+          where: { userId: job.createdBy, projectId: { in: input.projectScope } },
+        });
+        requireState(
+          permitted === input.projectScope.length,
+          'EXPORT_ACCESS_REVOKED',
+          'Project access changed. Request a new report export.',
+          403,
+        );
+      }
+      const result = await report(job.projectId, input.report, 50000, input.projectScope);
       const title = exportReportTitle(input.report.kind);
       extension = input.format;
       if (input.format === 'xlsx') {

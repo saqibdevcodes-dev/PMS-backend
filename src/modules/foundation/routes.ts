@@ -1385,7 +1385,7 @@ export function foundationRoutes(app: Express) {
         );
 
         const activeBooking = await tx.booking.findFirst({
-          where: { unitId: unit.id, status: { not: 'CANCELLED' } },
+          where: { unitId: unit.id, status: { not: 'CANCELLED' }, boughtBackAt: null },
         });
         requireState(
           !activeBooking,

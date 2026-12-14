@@ -20,6 +20,7 @@ export async function transaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
       const retryable =
         e instanceof Prisma.PrismaClientKnownRequestError &&
         (e.code === 'P2034' ||
+          (e.code === 'P2002' && e.meta?.modelName === 'IdempotencyRecord') ||
           adapterCause?.kind === 'TransactionWriteConflict' ||
           ['40001', '40P01'].includes(adapterCause?.originalCode ?? ''));
       if (retryable && attempt < 4) {
@@ -49,6 +50,7 @@ const lockTables = [
   'PropertyPurchase',
   'SupplierPayment',
   'Expense',
+  'PaymentVoucher',
   'CapitalTransaction',
 ] as const;
 export async function lock(tx: Tx, table: (typeof lockTables)[number], id: string) {

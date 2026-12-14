@@ -6,7 +6,7 @@ import { db, transaction, lock, type Tx } from '../../database/client.js';
 import type { Context } from '../../common/context.js';
 import { endpoint, uuid, id, pageQuery, pagination, paged } from '../../common/http.js';
 import { positiveMoney, money, sum, decimal } from '../../common/money.js';
-import { AppError, found, requireState } from '../../common/errors.js';
+import { found, requireState } from '../../common/errors.js';
 import { audit, reference } from '../../common/operations.js';
 import { postJournal, reverseJournal, type PostingLine } from './service.js';
 import { unitState, scopedUnit, requireUncommittedUnit } from '../inventory/service.js';
@@ -31,9 +31,9 @@ const body = z
     location: z.string().trim().min(2).max(500),
     purchaseDate: z.iso.date(),
     price: positiveMoney,
-    taxes: money.default('0'),
-    legalFees: money.default('0'),
-    brokerage: money.default('0'),
+    taxes: money.optional(),
+    legalFees: money.optional(),
+    brokerage: money.optional(),
     otherCosts: money.optional(),
     expenseItems: z.array(expenseItemSchema).optional(),
     fileReference: z.string().trim().min(2).max(100),
@@ -108,9 +108,9 @@ async function validate(tx: Tx, ctx: Context, input: z.infer<typeof body>, curre
     .toFixed(2);
   const total = sum([
     input.price,
-    input.taxes,
-    input.legalFees,
-    input.brokerage,
+    input.taxes ?? 0,
+    input.legalFees ?? 0,
+    input.brokerage ?? 0,
     combinedOtherCosts,
   ]);
   requireState(
@@ -224,7 +224,10 @@ export function purchaseRoutes(app: Express) {
         await lock(tx, 'Project', ctx.projectId);
         const { unit: newUnit, ...purchaseInput } = input;
         requireState(
-          !input.expenseItems?.length && decimal(input.otherCosts ?? 0).isZero(),
+          !input.expenseItems?.length &&
+            [input.otherCosts, input.taxes, input.legalFees, input.brokerage].every((value) =>
+              decimal(value ?? 0).isZero(),
+            ),
           'EXPENSE_WORKFLOW_MOVED',
           expenseMoved,
           422,
@@ -336,12 +339,19 @@ export function purchaseRoutes(app: Express) {
         const otherCosts = current.otherCosts.minus(sum(saved.map(({ amount }) => amount)));
         const draft = {
           ...input,
+          taxes: input.taxes ?? current.taxes.toFixed(2),
+          legalFees: input.legalFees ?? current.legalFees.toFixed(2),
+          brokerage: input.brokerage ?? current.brokerage.toFixed(2),
           expenseItems: input.expenseItems ?? legacyItems,
           otherCosts: input.otherCosts ?? otherCosts.toFixed(2),
         };
         requireSavedExpenses(current, draft);
         requireState(
-          draft.expenseItems.length === saved.length && otherCosts.eq(draft.otherCosts),
+          draft.expenseItems.length === saved.length &&
+            otherCosts.eq(draft.otherCosts) &&
+            current.taxes.eq(draft.taxes) &&
+            current.legalFees.eq(draft.legalFees) &&
+            current.brokerage.eq(draft.brokerage),
           'EXPENSE_WORKFLOW_MOVED',
           expenseMoved,
           422,
@@ -357,26 +367,6 @@ export function purchaseRoutes(app: Express) {
         return result;
       }),
   );
-  endpoint(
-    app,
-    'patch',
-    root + '/:id/expenses',
-    {
-      permission: 'finance.post',
-      summary: 'Historical acquisition expenses are read-only',
-      body: z.looseObject({}),
-    },
-    async (ctx, _body, _query, req) => {
-      found(
-        await db.propertyPurchase.findFirst({
-          where: { id: id(req), projectId: ctx.projectId },
-          select: { id: true },
-        }),
-      );
-      throw new AppError(409, 'EXPENSE_WORKFLOW_MOVED', expenseMoved);
-    },
-  );
-
   endpoint(
     app,
     'post',
@@ -479,6 +469,14 @@ export function purchaseRoutes(app: Express) {
           }),
         );
         if (current.status === 'VOIDED') return current;
+        await lock(tx, 'PropertyPurchase', current.id);
+        requireState(
+          !(await tx.expense.count({
+            where: { purchaseId: current.id, kind: 'SUPPLIER_PAYMENT', status: 'POSTED' },
+          })),
+          'PURCHASE_HAS_PAYMENTS',
+          'Reverse the associated supplier expenses and vouchers before voiding the purchase.',
+        );
         if (current.unitId)
           await requireUncommittedUnit(tx, await scopedUnit(tx, ctx, current.unitId));
         const adjustments = await tx.journal.findMany({

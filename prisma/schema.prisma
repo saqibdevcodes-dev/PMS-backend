@@ -234,9 +234,9 @@ model Project {
   employeeLedgers     EmployeeLedgerEntry[]
   expenses            Expense[]
   supplierPayments    SupplierPayment[]
+  paymentVouchers     PaymentVoucher[]
   partners            Partner[]
   capitalTransactions CapitalTransaction[]
-
 }
 
 model ProjectSetting {
@@ -441,47 +441,50 @@ model PaymentPlanVersion {
 }
 
 model Booking {
-  paymentType     String              @default("INSTALLMENTS")
-  paymentTerms    Json                @default("{}")
-  id              String              @id @default(uuid()) @db.Uuid
-  reference       String              @unique
-  unitId          String              @db.Uuid
-  customerId      String              @db.Uuid
-  reservationId   String?             @unique @db.Uuid
-  planVersionId   String?             @db.Uuid
-  dealerId        String?             @db.Uuid
-  brokerName      String?
-  brokerageFee    Decimal             @default(0) @db.Decimal(18, 2)
-  sellingExpenseItems Json             @default("[]")
-  sellingExpensesTotal Decimal          @default(0) @db.Decimal(18, 2)
-  status          BookingStatus       @default(DRAFT)
-  basePrice       Decimal             @db.Decimal(18, 2)
-  charges         Decimal             @db.Decimal(18, 2)
-  discount        Decimal             @db.Decimal(18, 2)
-  total           Decimal             @db.Decimal(18, 2)
-  downPayment     Decimal             @db.Decimal(18, 2)
-  scheduleVersion Int                 @default(1)
-  createdBy       String              @db.Uuid
-  approvedBy      String?             @db.Uuid
-  confirmedAt     DateTime?
-  createdAt       DateTime            @default(now())
-  updatedAt       DateTime            @updatedAt
-  unit            Unit                @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  customer        Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  reservation     Reservation?        @relation(fields: [reservationId], references: [id], onDelete: Restrict)
-  planVersion     PaymentPlanVersion? @relation(fields: [planVersionId], references: [id], onDelete: Restrict)
-  dealer          Dealer?             @relation(fields: [dealerId], references: [id], onDelete: Restrict)
-  owners          BookingOwner[]
-  installments    Installment[]
-  payments        Payment[]
-  revisions       ScheduleRevision[]
-  recovery        RecoveryCase[]
-  commissions     DealerCommission[]
-  ndcs            Ndc[]
-  transfers       Transfer[]
-  cancellation    Cancellation?
-  possessions     Possession[]
-  documents       Document[]
+  paymentType          String              @default("INSTALLMENTS")
+  paymentTerms         Json                @default("{}")
+  id                   String              @id @default(uuid()) @db.Uuid
+  reference            String              @unique
+  unitId               String              @db.Uuid
+  customerId           String              @db.Uuid
+  reservationId        String?             @unique @db.Uuid
+  planVersionId        String?             @db.Uuid
+  dealerId             String?             @db.Uuid
+  brokerName           String?
+  brokerageFee         Decimal             @default(0) @db.Decimal(18, 2)
+  sellingExpenseItems  Json                @default("[]")
+  sellingExpensesTotal Decimal             @default(0) @db.Decimal(18, 2)
+  status               BookingStatus       @default(DRAFT)
+  basePrice            Decimal             @db.Decimal(18, 2)
+  charges              Decimal             @db.Decimal(18, 2)
+  discount             Decimal             @db.Decimal(18, 2)
+  total                Decimal             @db.Decimal(18, 2)
+  downPayment          Decimal             @db.Decimal(18, 2)
+  scheduleVersion      Int                 @default(1)
+  createdBy            String              @db.Uuid
+  approvedBy           String?             @db.Uuid
+  confirmedAt          DateTime?
+  boughtBackAt         DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  unit                 Unit                @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  customer             Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  reservation          Reservation?        @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  planVersion          PaymentPlanVersion? @relation(fields: [planVersionId], references: [id], onDelete: Restrict)
+  dealer               Dealer?             @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  owners               BookingOwner[]
+  installments         Installment[]
+  payments             Payment[]
+  revisions            ScheduleRevision[]
+  recovery             RecoveryCase[]
+  commissions          DealerCommission[]
+  ndcs                 Ndc[]
+  transfers            Transfer[]
+  cancellation         Cancellation?
+  possessions          Possession[]
+  documents            Document[]
+
+  outgoingExpenses Expense[]
 
   @@index([unitId, status])
 }
@@ -550,6 +553,7 @@ model Payment {
   allocations          PaymentAllocation[]
   receipt              Receipt?
   verifications        PaymentVerification[]
+  refundExpenses       Expense[]
 
   @@index([bookingId, status])
 }
@@ -742,6 +746,7 @@ model Refund {
   requestedBy      String         @db.Uuid
   paidAt           DateTime?
   paymentReference String?
+  expenses         Expense[]
   cancellation     Cancellation   @relation(fields: [cancellationId], references: [id], onDelete: Restrict)
 }
 
@@ -785,6 +790,8 @@ model Account {
   banks                  BankAccount[]
   expenseAccounts        Expense[]            @relation("ExpenseAccount")
   expensePaymentAccounts Expense[]            @relation("ExpensePaymentAccount")
+  expensePayables        Expense[]            @relation("ExpensePayable")
+  paymentVouchers        PaymentVoucher[]
   supplierPayments       SupplierPayment[]    @relation("SupplierPaymentAccount")
   partnerCapital         Partner[]            @relation("PartnerCapitalAccount")
   capitalCashAccounts    CapitalTransaction[] @relation("CapitalCashAccount")
@@ -807,6 +814,10 @@ model AccountingPeriod {
 }
 
 model Journal {
+  paymentVoucher             PaymentVoucher?     @relation("PaymentVoucherJournal")
+  paymentVoucherReversal     PaymentVoucher?     @relation("PaymentVoucherReversal")
+  buybackTransfer            Expense?            @relation("BuybackTransfer")
+  buybackTransferReversal    Expense?            @relation("BuybackTransferReversal")
   purchase                   PropertyPurchase?   @relation("PurchaseJournal")
   reversedPurchase           PropertyPurchase?   @relation("PurchaseReversal")
   supplierPayment            SupplierPayment?    @relation("SupplierPaymentJournal")
@@ -875,19 +886,19 @@ model BankReconciliation {
 }
 
 model Vendor {
-  defaultForProjects Project[] @relation("ProjectDefaultSeller")
-  category         String             @default("SUPPLIER")
-  email            String?
-  address          String             @default("")
-  purchases        PropertyPurchase[]
-  lines            JournalLine[]
-  supplierPayments SupplierPayment[]
-  expenses         Expense[]
-  id               String             @id @default(uuid()) @db.Uuid
-  projectId        String             @db.Uuid
-  name             String
-  phone            String
-  project          Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  defaultForProjects Project[]          @relation("ProjectDefaultSeller")
+  category           String             @default("SUPPLIER")
+  email              String?
+  address            String             @default("")
+  purchases          PropertyPurchase[]
+  lines              JournalLine[]
+  supplierPayments   SupplierPayment[]
+  expenses           Expense[]
+  id                 String             @id @default(uuid()) @db.Uuid
+  projectId          String             @db.Uuid
+  name               String
+  phone              String
+  project            Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
 }
 
 model PropertyPurchase {
@@ -962,43 +973,130 @@ model SupplierPayment {
 }
 
 model Expense {
-  id                   String            @id @default(uuid()) @db.Uuid
-  projectId            String            @db.Uuid
-  purchaseId           String?           @db.Uuid
-  unitId               String?           @db.Uuid
-  vendorId             String?           @db.Uuid
-  expenseAccountId     String            @db.Uuid
-  paymentAccountId     String            @db.Uuid
-  reference            String            @unique
+  id                   String                     @id @default(uuid()) @db.Uuid
+  projectId            String                     @db.Uuid
+  purchaseId           String?                    @db.Uuid
+  unitId               String?                    @db.Uuid
+  vendorId             String?                    @db.Uuid
+  bookingId            String?                    @db.Uuid
+  cancellationRefundId String?                    @db.Uuid
+  refundPaymentId      String?                    @db.Uuid
+  payableAccountId     String?                    @db.Uuid
+  expenseAccountId     String?                    @db.Uuid
+  paymentAccountId     String?                    @db.Uuid
+  reference            String                     @unique
   category             String
-  treatment            String            @default("OPERATING")
+  treatment            String                     @default("OPERATING")
+  kind                 String                     @default("LEGACY")
+  title                String?
   description          String
-  amount               Decimal           @db.Decimal(18, 2)
+  remarks              String                     @default("")
+  amount               Decimal                    @db.Decimal(18, 2)
+  paidAmount           Decimal                    @default(0) @db.Decimal(18, 2)
+  paymentStatus        String                     @default("PENDING")
   incurredAt           DateTime
-  method               String
+  method               String?
   transactionReference String?
   paidTo               String?
-  documentId           String?           @db.Uuid
-  status               String            @default("POSTED")
-  journalId            String            @unique @db.Uuid
-  reversalId           String?           @unique @db.Uuid
-  createdBy            String            @db.Uuid
-  createdAt            DateTime          @default(now())
-  project              Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  purchase             PropertyPurchase? @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
-  unit                 Unit?             @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  vendor               Vendor?           @relation(fields: [vendorId], references: [id], onDelete: Restrict)
-  expenseAccount       Account           @relation("ExpenseAccount", fields: [expenseAccountId], references: [id], onDelete: Restrict)
-  paymentAccount       Account           @relation("ExpensePaymentAccount", fields: [paymentAccountId], references: [id], onDelete: Restrict)
-  journal              Journal           @relation("ExpenseJournal", fields: [journalId], references: [id], onDelete: Restrict)
-  reversal             Journal?          @relation("ExpenseReversal", fields: [reversalId], references: [id], onDelete: Restrict)
-  document             Document?         @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  payeeType            String?
+  payeeId              String?                    @db.Uuid
+  payeeKey             String?
+  payeeDetails         String?
+  documentId           String?                    @db.Uuid
+  status               String                     @default("POSTED")
+  journalId            String?                    @unique @db.Uuid
+  reversalId           String?                    @unique @db.Uuid
+  transferJournalId    String?                    @unique @db.Uuid
+  transferReversalId   String?                    @unique @db.Uuid
+  completedAt          DateTime?
+  completedBy          String?                    @db.Uuid
+  priorUnitStatus      UnitStatus?
+  createdBy            String                     @db.Uuid
+  createdAt            DateTime                   @default(now())
+  project              Project                    @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  purchase             PropertyPurchase?          @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  unit                 Unit?                      @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  vendor               Vendor?                    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  booking              Booking?                   @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  cancellationRefund   Refund?                    @relation(fields: [cancellationRefundId], references: [id], onDelete: Restrict)
+  refundPayment        Payment?                   @relation(fields: [refundPaymentId], references: [id], onDelete: Restrict)
+  payableAccount       Account?                   @relation("ExpensePayable", fields: [payableAccountId], references: [id], onDelete: Restrict)
+  expenseAccount       Account?                   @relation("ExpenseAccount", fields: [expenseAccountId], references: [id], onDelete: Restrict)
+  paymentAccount       Account?                   @relation("ExpensePaymentAccount", fields: [paymentAccountId], references: [id], onDelete: Restrict)
+  journal              Journal?                   @relation("ExpenseJournal", fields: [journalId], references: [id], onDelete: Restrict)
+  reversal             Journal?                   @relation("ExpenseReversal", fields: [reversalId], references: [id], onDelete: Restrict)
+  transferJournal      Journal?                   @relation("BuybackTransfer", fields: [transferJournalId], references: [id], onDelete: Restrict)
+  transferReversal     Journal?                   @relation("BuybackTransferReversal", fields: [transferReversalId], references: [id], onDelete: Restrict)
+  document             Document?                  @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  attachments          ExpenseAttachment[]
+  allocations          ExpensePaymentAllocation[]
 
   @@index([projectId, incurredAt])
+  @@index([projectId, payeeKey])
+  @@index([projectId, kind, status])
+  @@index([bookingId])
+  @@index([refundPaymentId])
+  @@index([cancellationRefundId])
   @@index([unitId])
   @@index([purchaseId])
   @@index([expenseAccountId])
   @@index([documentId])
+}
+
+model ExpenseAttachment {
+  expenseId  String   @db.Uuid
+  documentId String   @db.Uuid
+  expense    Expense  @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Restrict)
+
+  @@id([expenseId, documentId])
+  @@index([documentId])
+}
+
+model PaymentVoucher {
+  createdTransaction   BigInt                     @default(dbgenerated("txid_current()")) @ignore
+  id                   String                     @id @default(uuid()) @db.Uuid
+  projectId            String                     @db.Uuid
+  paymentAccountId     String                     @db.Uuid
+  reference            String                     @unique
+  payeeKey             String
+  payeeType            String
+  payeeName            String
+  payeeDetails         String?
+  paidAt               DateTime
+  method               String
+  transactionReference String?
+  remarks              String
+  preparedBy           String
+  approvedBy           String
+  receivedBy           String
+  company              Json
+  amount               Decimal                    @db.Decimal(18, 2)
+  status               String                     @default("POSTED")
+  journalId            String                     @unique @db.Uuid
+  reversalId           String?                    @unique @db.Uuid
+  createdBy            String                     @db.Uuid
+  createdAt            DateTime                   @default(now())
+  project              Project                    @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  paymentAccount       Account                    @relation(fields: [paymentAccountId], references: [id], onDelete: Restrict)
+  journal              Journal                    @relation("PaymentVoucherJournal", fields: [journalId], references: [id], onDelete: Restrict)
+  reversal             Journal?                   @relation("PaymentVoucherReversal", fields: [reversalId], references: [id], onDelete: Restrict)
+  allocations          ExpensePaymentAllocation[]
+
+  @@index([projectId, paidAt])
+  @@index([projectId, payeeKey])
+}
+
+model ExpensePaymentAllocation {
+  voucherId String         @db.Uuid
+  expenseId String         @db.Uuid
+  amount    Decimal        @db.Decimal(18, 2)
+  priorPaid Decimal        @db.Decimal(18, 2)
+  voucher   PaymentVoucher @relation(fields: [voucherId], references: [id], onDelete: Restrict)
+  expense   Expense        @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+
+  @@id([voucherId, expenseId])
+  @@index([expenseId])
 }
 
 model Partner {
@@ -1044,25 +1142,26 @@ model CapitalTransaction {
 }
 
 model Document {
+  expenseAttachments  ExpenseAttachment[]
   expenses            Expense[]
-  allProjectCustomers Boolean   @default(false)
-  portalVisible       Boolean   @default(false)
-  id                  String    @id @default(uuid()) @db.Uuid
-  projectId           String    @db.Uuid
-  customerId          String?   @db.Uuid
-  bookingId           String?   @db.Uuid
-  userId              String?   @db.Uuid
-  key                 String    @unique
+  allProjectCustomers Boolean             @default(false)
+  portalVisible       Boolean             @default(false)
+  id                  String              @id @default(uuid()) @db.Uuid
+  projectId           String              @db.Uuid
+  customerId          String?             @db.Uuid
+  bookingId           String?             @db.Uuid
+  userId              String?             @db.Uuid
+  key                 String              @unique
   name                String
   mime                String
   size                Int
   sha256              String
-  uploadedBy          String    @db.Uuid
-  createdAt           DateTime  @default(now())
-  project             Project   @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  customer            Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  booking             Booking?  @relation(fields: [bookingId], references: [id], onDelete: Restrict)
-  user                User?     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  uploadedBy          String              @db.Uuid
+  createdAt           DateTime            @default(now())
+  project             Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  customer            Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  booking             Booking?            @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  user                User?               @relation(fields: [userId], references: [id], onDelete: Restrict)
 }
 
 model EmployeeLedgerEntry {

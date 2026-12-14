@@ -1,5 +1,5 @@
 import { plotCapacity } from '../inventory/capacity.js';
-import { expenseMethod, expenseSearch, expenseType } from '../finance/expense-config.js';
+import { expenseMethod, expenseType } from '../finance/expense-config.js';
 import { Prisma } from '@prisma/client';
 import { DateTime } from 'luxon';
 import { z } from 'zod';
@@ -11,6 +11,8 @@ import { json, outbox, audit } from '../../common/operations.js';
 import { redis } from '../../integrations/redis.js';
 import { dealPosition, dealStage } from './profitability.js';
 import { customerStatementReport } from './customer-statement.js';
+import { expensePaymentFilters } from '../finance/expense-service.js';
+import { outgoingReport, outgoingReportKinds } from './expense-reports.js';
 export const reportKinds = [
   'sales',
   'inventory',
@@ -55,8 +57,7 @@ export const reportKinds = [
   'productwise-profit-loss',
   'invoicewise-profit-loss',
   'clientwise-profit-loss',
-  'expense-report',
-  'detailed-expense-report',
+  ...outgoingReportKinds,
   'inventory-report',
   'inventory-valuation-fifo',
   'day-book',
@@ -84,8 +85,7 @@ export const financialReports = new Set([
   'productwise-profit-loss',
   'invoicewise-profit-loss',
   'clientwise-profit-loss',
-  'expense-report',
-  'detailed-expense-report',
+  ...outgoingReportKinds,
   'inventory-valuation-fifo',
   'day-book',
   'cash-flow',
@@ -106,7 +106,10 @@ export const reportQuery = z
     expenseType: expenseType.optional(),
     category: z.string().max(100).optional(),
     method: expenseMethod.optional(),
-    expenseStatus: z.enum(['ALL', 'POSTED', 'REVERSED']).optional(),
+    payeeKey: expensePaymentFilters.payeeKey,
+    payeeType: expensePaymentFilters.payeeType,
+    paymentStatus: expensePaymentFilters.paymentStatus,
+    expenseStatus: z.enum(['ALL', 'DRAFT', 'POSTED', 'REVERSED']).optional(),
     search: z.string().max(200).optional(),
     sort: z.enum(['asc', 'desc']).optional(),
     granularity: z.enum(['daily', 'weekly', 'monthly']).optional(),
@@ -141,6 +144,10 @@ async function queryReport(
 ): Promise<ReportRow[]> {
   const project = found(await tx.project.findUnique({ where: { id: projectId } }));
   const dates = range(q, project.timezone);
+  const isOutgoing = (kind: ReportQuery['kind']): kind is (typeof outgoingReportKinds)[number] =>
+    (outgoingReportKinds as readonly string[]).includes(kind);
+  const kind = q.kind;
+  if (isOutgoing(kind)) return outgoingReport(tx, project, dates, q, limit);
   const unit = { projectId, phase: q.phase };
   const bookingWhere: Prisma.BookingWhereInput = {
     unit,
@@ -168,7 +175,7 @@ async function queryReport(
     requireState(q.vendorId, 'VENDOR_REQUIRED', 'Vendor ledger requires vendorId.', 422);
     found(await tx.vendor.findFirst({ where: { id: q.vendorId, projectId } }));
   }
-  switch (q.kind) {
+  switch (kind) {
     case 'sales-payment-report':
     case 'detailed-sales-report': {
       const bookings = await tx.booking.findMany({
@@ -341,6 +348,10 @@ async function queryReport(
           vendor: { select: { id: true, name: true } },
           unit: { select: { id: true, number: true, type: true, status: true } },
           payments: { where: { status: 'POSTED' }, select: { amount: true, paidAt: true } },
+          expenses: {
+            where: { kind: 'SUPPLIER_PAYMENT', status: 'POSTED' },
+            select: { paidAmount: true },
+          },
         },
         take,
         orderBy: { purchaseDate: 'desc' },
@@ -363,7 +374,10 @@ async function queryReport(
       const today = DateTime.now().setZone(project.timezone).startOf('day');
       return purchases
         .map((purchase) => {
-          const paid = sum(purchase.payments.map((payment) => payment.amount));
+          const paid = sum([
+            ...purchase.payments.map((payment) => payment.amount),
+            ...purchase.expenses.map((expense) => expense.paidAmount),
+          ]);
           const outstanding = purchase.price.minus(paid);
           const ageDays = Math.max(
             0,
@@ -393,124 +407,58 @@ async function queryReport(
           (row) => q.kind !== 'invoice-aging-purchase' || decimal(row.supplierOutstanding).gt(0),
         );
     }
-    case 'expense-report':
-    case 'detailed-expense-report': {
-      const expenses = await tx.expense.findMany({
-        where: {
-          projectId,
-          incurredAt: dates,
-          status: q.expenseStatus === 'ALL' ? undefined : (q.expenseStatus ?? 'POSTED'),
-          expenseAccountId: q.accountId,
-          unitId:
-            q.unitId ??
-            (q.expenseType === 'GENERAL'
-              ? null
-              : q.expenseType === 'PROPERTY'
-                ? { not: null }
-                : undefined),
-          unit: q.phase ? { phase: q.phase } : undefined,
-          category: q.category,
-          method: q.method,
-          ...(q.expenseType === 'GENERAL' && q.unitId ? { AND: [{ unitId: null }] } : {}),
-          ...expenseSearch(q.search),
-        },
-        include: {
-          expenseAccount: { select: { code: true, name: true } },
-          paymentAccount: { select: { code: true, name: true } },
-          unit: { select: { number: true } },
-          purchase: { select: { reference: true } },
-          vendor: { select: { name: true } },
-        },
-        take,
-        orderBy: [{ incurredAt: q.sort ?? 'desc' }, { id: q.sort ?? 'desc' }],
-      });
-      if (q.kind === 'expense-report') {
-        requireState(
-          expenses.length <= limit,
-          'REPORT_TOO_LARGE',
-          'Narrow the date range or use a background export.',
-          422,
-        );
-        const grouped = new Map<
-          string,
-          {
-            category: string;
-            account: string;
-            treatment: string;
-            expenseType: string;
-            status: string;
-            total: Prisma.Decimal;
-          }
-        >();
-        for (const expense of expenses) {
-          const expenseType = expense.unitId ? 'PROPERTY' : 'GENERAL';
-          const key = JSON.stringify([
-            expense.expenseAccountId,
-            expense.category,
-            expense.treatment,
-            expenseType,
-            expense.status,
-          ]);
-          const current = grouped.get(key) ?? {
-            category: expense.category,
-            expenseType,
-            status: expense.status,
-            account: expense.expenseAccount.name,
-            treatment: expense.treatment,
-            total: decimal(0),
-          };
-          current.total = current.total.plus(expense.amount);
-          grouped.set(key, current);
-        }
-        return [...grouped.values()].map((item) => ({
-          category: item.category,
-          expenseType: item.expenseType,
-          status: item.status,
-          accountName: item.account,
-          treatment: item.treatment,
-          total: item.total.toFixed(2),
-        }));
-      }
-      return expenses.map((expense) => ({
-        reference: expense.reference,
-        date: expense.incurredAt.toISOString(),
-        category: expense.category,
-        treatment: expense.treatment,
-        accountCode: expense.expenseAccount.code,
-        accountName: expense.expenseAccount.name,
-        description: expense.description,
-        expenseType: expense.unitId ? 'PROPERTY' : 'GENERAL',
-        project: project.name,
-        paidTo: expense.paidTo ?? expense.vendor?.name ?? '',
-        method: expense.method,
-        status: expense.status,
-        propertyNumber: expense.unit?.number ?? '',
-        purchaseReference: expense.purchase?.reference ?? '',
-        supplierName: expense.vendor?.name ?? '',
-        paymentAccount: expense.paymentAccount.name,
-        amount: expense.amount.toFixed(2),
-      }));
-    }
     case 'inventory-report':
     case 'inventory':
       return (await tx.unit.findMany({ where: unit, take, orderBy: { number: 'asc' } })).map(flat);
     case 'inventory-valuation-fifo': {
-      const purchases = await tx.propertyPurchase.findMany({
-        where: { projectId, status: 'POSTED', unitId: { not: null }, purchaseDate: dates },
-        include: { unit: { select: { number: true, type: true, status: true } } },
-        take,
-        orderBy: [{ purchaseDate: 'asc' }, { id: 'asc' }],
-      });
-      return purchases.map((purchase, index) => ({
+      const [purchases, buybacks] = await Promise.all([
+        tx.propertyPurchase.findMany({
+          where: { projectId, status: 'POSTED', unitId: { not: null }, purchaseDate: dates, unit },
+          include: { unit: { select: { number: true, type: true, status: true } } },
+          take,
+          orderBy: [{ purchaseDate: 'asc' }, { id: 'asc' }],
+        }),
+        tx.expense.findMany({
+          where: {
+            projectId,
+            unit,
+            kind: 'BUYBACK',
+            status: 'POSTED',
+            completedAt: { ...dates, not: null },
+          },
+          include: { unit: { select: { number: true, type: true, status: true } } },
+          take,
+          orderBy: [{ completedAt: 'asc' }, { id: 'asc' }],
+        }),
+      ]);
+      const acquisitions = [
+        ...purchases.map((purchase) => ({
+          ...purchase,
+          cost: purchase.total,
+          acquiredAt: purchase.purchaseDate,
+          source: 'Purchase',
+        })),
+        ...buybacks.map((buyback) => ({
+          ...buyback,
+          cost: buyback.amount,
+          acquiredAt: buyback.completedAt!,
+          source: 'Property buyback',
+        })),
+      ].sort(
+        (a, b) =>
+          a.acquiredAt.getTime() - b.acquiredAt.getTime() || a.reference.localeCompare(b.reference),
+      );
+      return acquisitions.slice(0, take).map((acquisition, index) => ({
         fifoSequence: index + 1,
-        purchaseReference: purchase.reference,
-        acquisitionDate: purchase.purchaseDate.toISOString().slice(0, 10),
-        propertyNumber: purchase.unit?.number ?? '',
-        propertyType: purchase.unit?.type ?? '',
-        propertyStatus: purchase.unit?.status ?? '',
+        purchaseReference: acquisition.reference,
+        acquisitionType: acquisition.source,
+        acquisitionDate: acquisition.acquiredAt.toISOString().slice(0, 10),
+        propertyNumber: acquisition.unit?.number ?? '',
+        propertyType: acquisition.unit?.type ?? '',
+        propertyStatus: acquisition.unit?.status ?? '',
         uniquelyIdentified: true,
-        acquisitionCost: purchase.total.toFixed(2),
-        valuationBasis: 'Cost of each property, ordered by purchase date',
+        acquisitionCost: acquisition.cost.toFixed(2),
+        valuationBasis: 'Cost of each acquisition, ordered by acquisition date',
       }));
     }
     case 'sales':
@@ -548,8 +496,12 @@ async function queryReport(
               measurementUnit: true,
               status: true,
               price: true,
-              expenses: { where: { status: 'POSTED' }, select: { amount: true, treatment: true } },
+              expenses: {
+                where: { status: 'POSTED', kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED'] } },
+                select: { amount: true, treatment: true },
+              },
               bookings: {
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                 where: { status: { in: ['CONFIRMED', 'DRAFT'] } },
                 select: {
                   id: true,
@@ -850,6 +802,10 @@ async function queryReport(
         await tx.refund.findMany({
           where: { cancellation: { booking: bookingWhere } },
           include: {
+            expenses: {
+              where: { status: 'POSTED' },
+              select: { paidAmount: true, reference: true },
+            },
             cancellation: {
               select: {
                 booking: {
@@ -866,6 +822,15 @@ async function queryReport(
         })
       ).map((r) => ({
         ...flat(r),
+        paid: (r.status === 'COMPLETED'
+          ? r.amount
+          : sum(r.expenses.map((expense) => expense.paidAmount))
+        ).toFixed(2),
+        outstanding:
+          r.status === 'PENDING'
+            ? r.amount.minus(sum(r.expenses.map((expense) => expense.paidAmount))).toFixed(2)
+            : '0.00',
+        expenseReference: r.expenses[0]?.reference ?? '',
         bookingReference: r.cancellation.booking.reference,
         propertyNumber: r.cancellation.booking.unit.number,
         customerName: r.cancellation.booking.customer.name,
@@ -884,8 +849,12 @@ async function queryReport(
         include: {
           unit: {
             include: {
-              expenses: { where: { status: 'POSTED' }, select: { amount: true, treatment: true } },
+              expenses: {
+                where: { status: 'POSTED', kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED'] } },
+                select: { amount: true, treatment: true },
+              },
               bookings: {
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                 where: { status: 'CONFIRMED' },
                 include: {
                   customer: { select: { id: true, name: true } },
@@ -1222,7 +1191,41 @@ async function queryReport(
     }
   }
 }
-export async function report(projectId: string, q: ReportQuery, limit = 1000) {
+export async function report(
+  projectId: string,
+  q: ReportQuery,
+  limit = 1000,
+  projectScope?: readonly string[],
+) {
+  if (q.kind === 'project-expense-report' && projectScope) {
+    return transaction(async (tx) => {
+      const projects = await tx.project.findMany({
+        where: { id: { in: [...projectScope] } },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, timezone: true, currency: true },
+      });
+      const rows: ReportRow[] = [];
+      for (const project of projects) {
+        const results = await outgoingReport(tx, project, range(q, project.timezone), q, limit);
+        rows.push(...results.map((row) => ({ ...row, currency: project.currency })));
+        requireState(
+          rows.length <= limit,
+          'REPORT_TOO_LARGE',
+          'Use a background export for this report.',
+          422,
+        );
+      }
+      const currencies = new Set(projects.map((project) => project.currency));
+      return {
+        kind: q.kind,
+        rows,
+        count: rows.length,
+        summary: {},
+        statement: undefined,
+        currency: currencies.size === 1 ? projects[0]!.currency : '',
+      };
+    });
+  }
   if (q.kind === 'customer-statement')
     return transaction((tx) => customerStatementReport(tx, projectId, q, limit));
   const { rows, land } = await transaction(async (tx) => ({
@@ -1359,8 +1362,12 @@ export async function dealsProfitability(projectId: string) {
             measurementUnit: true,
             status: true,
             price: true,
-            expenses: { where: { status: 'POSTED' }, select: { amount: true, treatment: true } },
+            expenses: {
+              where: { status: 'POSTED', kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED'] } },
+              select: { amount: true, treatment: true },
+            },
             bookings: {
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               where: { status: { in: ['CONFIRMED', 'DRAFT'] } },
               select: {
                 id: true,
@@ -1593,12 +1600,21 @@ export async function queueExport(
   input: { report: ReportQuery; format: 'xlsx' | 'pdf' },
 ) {
   const job = await transaction(async (tx) => {
+    const projectScope =
+      input.report.kind === 'project-expense-report'
+        ? (
+            await tx.userProjectAccess.findMany({
+              where: { userId: ctx.actor.id },
+              select: { projectId: true },
+            })
+          ).map(({ projectId }) => projectId)
+        : undefined;
     const j = await tx.backgroundJob.create({
       data: {
         projectId: ctx.projectId,
         createdBy: ctx.actor.id,
         kind: 'REPORT',
-        payload: json(input),
+        payload: json({ ...input, projectScope }),
       },
     });
     await outbox(tx, 'export', { jobId: j.id });

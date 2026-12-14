@@ -44,7 +44,7 @@ export function calendarRoutes(app: Express) {
         SELECT i."dueDate", i.amount - COALESCE((SELECT SUM(a.amount) FROM "PaymentAllocation" a
           WHERE a."installmentId" = i.id AND a."reversedAt" IS NULL), 0) AS balance
         FROM "Installment" i JOIN "Booking" b ON b.id = i."bookingId" JOIN "Unit" u ON u.id = b."unitId"
-        WHERE u."projectId" = ${ctx.projectId}::uuid AND b.status <> 'CANCELLED' AND NOT i.superseded
+        WHERE u."projectId" = ${ctx.projectId}::uuid AND b.status <> 'CANCELLED' AND b."boughtBackAt" IS NULL AND NOT i.superseded
           AND i."dueDate" BETWEEN ${q.from}::date AND ${q.to}::date
       )
       SELECT to_char("dueDate", 'YYYY-MM-DD') AS date, COUNT(*)::int AS total,
@@ -79,7 +79,7 @@ export function calendarRoutes(app: Express) {
         SELECT i.id, i.sequence, i.amount - COALESCE((SELECT SUM(a.amount) FROM "PaymentAllocation" a
           WHERE a."installmentId" = i.id AND a."reversedAt" IS NULL), 0) AS balance
         FROM "Installment" i JOIN "Booking" b ON b.id = i."bookingId" JOIN "Unit" u ON u.id = b."unitId"
-        WHERE u."projectId" = ${ctx.projectId}::uuid AND b.status <> 'CANCELLED' AND NOT i.superseded AND i."dueDate" = ${q.date}::date
+        WHERE u."projectId" = ${ctx.projectId}::uuid AND b.status <> 'CANCELLED' AND b."boughtBackAt" IS NULL AND NOT i.superseded AND i."dueDate" = ${q.date}::date
       ), filtered AS (
         SELECT * FROM obligations WHERE ${q.status} = 'all'
           OR (${q.status} = 'paid' AND balance = 0)

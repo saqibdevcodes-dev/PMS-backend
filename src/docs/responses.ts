@@ -27,6 +27,9 @@ export function responseSchema(path: string, method: string, hasPagination: bool
           cash: { anyOf: [object({ id: str, name: str }), { type: 'null' }] },
           banks: array(object({ accountId: str, name: str })),
           recordedCategories: array(str),
+          company: {
+            anyOf: [object({ name: str, address: str, phone: str, email: str }), { type: 'null' }],
+          },
         })
       : object({ categories });
   }
@@ -50,7 +53,11 @@ export function responseSchema(path: string, method: string, hasPagination: bool
       items: array({
         allOf: [
           ref('Expense'),
-          object({ expenseType: { type: 'string', enum: ['GENERAL', 'PROPERTY'] } }),
+          object({
+            expenseType: { type: 'string', enum: ['GENERAL', 'PROPERTY'] },
+            paid: ref('Money'),
+            outstanding: ref('Money'),
+          }),
         ],
       }),
       pagination,
@@ -59,8 +66,29 @@ export function responseSchema(path: string, method: string, hasPagination: bool
         property: ref('Money'),
         general: ref('Money'),
         today: ref('Money'),
+        paid: ref('Money'),
+        outstanding: ref('Money'),
+        operating: ref('Money'),
+        buybacks: ref('Money'),
+        refunds: ref('Money'),
       }),
     });
+  if (
+    (path.endsWith('/expenses') && method === 'post') ||
+    (path.endsWith('/expenses/:id') && method === 'patch')
+  )
+    return object({
+      expense: ref('Expense'),
+      voucher: { anyOf: [ref('PaymentVoucher'), { type: 'null' }] },
+    });
+  if (path.endsWith('/payment-vouchers') && method === 'get') return paged('PaymentVoucher');
+  if (path.endsWith('/payment-vouchers') || path.includes('/payment-vouchers/:id'))
+    return ref('PaymentVoucher');
+  if (path.includes('/expenses/:id')) return ref('Expense');
+  if (path.endsWith('/expense-employees'))
+    return object({ items: array(object({ id: str, name: str })), pagination });
+  if (path.endsWith('/expense-payees'))
+    return object({ items: array(object({ id: str, name: str, type: str })), hasMore: bool });
   if (path.endsWith('/installments/:id/payment')) return ref('Payment');
   if (path.endsWith('/portal/resend-credentials')) return object({ queued: bool, email: str });
   if (/\/(login|refresh)$/.test(path)) {

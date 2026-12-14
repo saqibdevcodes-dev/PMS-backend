@@ -1,3 +1,4 @@
+import { reservedBookingRefunds, reservedRefundAmount } from '../finance/expense-service.js';
 import { z } from 'zod';
 import { DateTime } from 'luxon';
 import { requireImage } from '../images/service.js';
@@ -10,9 +11,9 @@ import { audit, reference, outbox, idempotent, json } from '../../common/operati
 import { scopedUnit, unitState } from '../inventory/service.js';
 import { bookingInput, calculatePaymentPlan, equalInstallments } from './payment-plan.js';
 import { postJournal, mappedAccount, reverseJournal } from '../finance/service.js';
-export async function scopedBooking(tx: Tx, ctx: Context, id: string) {
+export async function scopedBooking(tx: Tx, ctx: Context, id: string, history = false) {
   await lock(tx, 'Booking', id);
-  return found(
+  const booking = found(
     await tx.booking.findFirst({
       where: { id, unit: { projectId: ctx.projectId } },
       include: {
@@ -24,6 +25,14 @@ export async function scopedBooking(tx: Tx, ctx: Context, id: string) {
       },
     }),
   );
+  if (!history)
+    requireState(
+      !booking.boughtBackAt &&
+        !(await tx.expense.count({ where: { bookingId: id, kind: 'BUYBACK', status: 'POSTED' } })),
+      'BOOKING_BOUGHT_BACK',
+      'This sale is closed or has a posted buyback. Review the buyback in Expenses.',
+    );
+  return booking;
 }
 export async function createBooking(ctx: Context, input: z.infer<typeof bookingInput>) {
   requireState(
@@ -36,7 +45,9 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
     const unit = await scopedUnit(tx, ctx, input.unitId);
     requireState(
       unit.status === 'AVAILABLE' &&
-        !(await tx.booking.findFirst({ where: { unitId: unit.id, status: { not: 'CANCELLED' } } })),
+        !(await tx.booking.findFirst({
+          where: { unitId: unit.id, status: { not: 'CANCELLED' }, boughtBackAt: null },
+        })),
       'PROPERTY_UNAVAILABLE',
       'This property has already been booked or is unavailable. Choose another property.',
       409,
@@ -525,6 +536,11 @@ export async function reversePayment(ctx: Context, paymentId: string, reason: st
       'OWNERSHIP_ALREADY_FINALIZED',
       'Resolve finalized ownership or cancellation before payment reversal.',
     );
+    requireState(
+      (await reservedRefundAmount(tx, paymentId)).isZero(),
+      'PAYMENT_HAS_REFUNDS',
+      'Reverse the related customer refund before reversing this receipt.',
+    );
     const journal = found(
       await tx.journal.findUnique({
         where: { source_sourceId: { source: 'PAYMENT', sourceId: payment.id } },
@@ -572,7 +588,9 @@ export async function allocateAdvance(ctx: Context, paymentId: string) {
       'PAYMENT_NOT_ALLOCATABLE',
       'Only cleared payments on active bookings can allocate credit.',
     );
-    let remaining = payment.amount.minus(sum(payment.allocations.map((a) => a.amount)));
+    let remaining = payment.amount
+      .minus(sum(payment.allocations.map((a) => a.amount)))
+      .minus(await reservedRefundAmount(tx, paymentId));
     const installments = await tx.installment.findMany({
       where: { bookingId: booking.id, superseded: false },
       include: { allocations: { where: { reversedAt: null } } },
@@ -644,7 +662,10 @@ export async function bookingPosition(tx: Tx, bookingId: string, asOf = new Date
   return {
     installments,
     collected: collected.toFixed(2),
-    unallocated: collected.minus(allocated).toFixed(2),
+    unallocated: Prisma.Decimal.max(
+      0,
+      collected.minus(allocated).minus(await reservedBookingRefunds(tx, bookingId)),
+    ).toFixed(2),
     outstanding: sum(installments.map((i) => i.outstanding)).toFixed(2),
     overdue: sum(installments.map((i) => i.overdue)).toFixed(2),
   };
@@ -772,6 +793,7 @@ export async function unassignBookingOrUnit(
           where: {
             unitId: target.unitId,
             status: { not: 'CANCELLED' },
+            boughtBackAt: null,
             unit: { projectId: ctx.projectId },
           },
           include: {
@@ -810,7 +832,9 @@ export async function unassignBookingOrUnit(
       'Resolve the transfer or possession before retracting this booking.',
     );
 
-    const collected = await clearedTotal(tx, booking.id);
+    const collected = (await clearedTotal(tx, booking.id)).minus(
+      await reservedBookingRefunds(tx, booking.id),
+    );
     let returnAmount: Prisma.Decimal;
     let deduction: Prisma.Decimal;
 

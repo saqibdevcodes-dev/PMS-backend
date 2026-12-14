@@ -1,3 +1,4 @@
+import { sum } from '../../common/money.js';
 import { DateTime } from 'luxon';
 import type { Tx } from '../../database/client.js';
 import { found, requireState } from '../../common/errors.js';
@@ -90,8 +91,62 @@ export async function customerStatementReport(
     orderBy: [{ paidAt: 'asc' }, { id: 'asc' }],
     take: limit + 1,
   });
+  const outgoing = await tx.expense.findMany({
+    where: {
+      projectId,
+      payeeType: 'CUSTOMER',
+      payeeId: q.customerId,
+      kind: { in: ['CUSTOMER_REFUND', 'BUYBACK'] },
+      status: { in: ['POSTED', 'REVERSED'] },
+      bookingId: q.bookingId,
+      unit: q.phase ? { phase: q.phase } : undefined,
+    },
+    select: {
+      reference: true,
+      incurredAt: true,
+      kind: true,
+      status: true,
+      amount: true,
+      paidAmount: true,
+      allocations: {
+        where: {
+          voucher: {
+            paidAt: {
+              gte: q.from
+                ? DateTime.fromISO(q.from, { zone: project.timezone }).startOf('day').toJSDate()
+                : undefined,
+              lt: q.to
+                ? DateTime.fromISO(q.to, { zone: project.timezone })
+                    .plus({ days: 1 })
+                    .startOf('day')
+                    .toJSDate()
+                : undefined,
+            },
+          },
+        },
+        select: {
+          amount: true,
+          voucher: { select: { reference: true, paidAt: true, method: true, status: true } },
+        },
+        take: limit + 1,
+      },
+    },
+    orderBy: [{ incurredAt: 'asc' }, { reference: 'asc' }],
+    take: limit + 1,
+  });
+  const outgoingPayments = outgoing
+    .flatMap((item) =>
+      item.allocations.map(({ voucher, amount }) => ({
+        date: voucher.paidAt.toISOString(),
+        reference: voucher.reference + '\n' + item.reference,
+        method: statementStatus(voucher.method),
+        status: voucher.status,
+        amount: amount.toFixed(2),
+      })),
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
   requireState(
-    bookings.length + payments.length <= limit,
+    bookings.length + payments.length + outgoing.length + outgoingPayments.length <= limit,
     'REPORT_TOO_LARGE',
     'Use a background export or narrow the payment date range.',
     422,
@@ -116,6 +171,18 @@ export async function customerStatementReport(
       { label: 'Contract value', amount: position.total },
       { label: 'Verified payments', amount: position.paid },
       { label: 'Remaining balance', amount: position.outstanding, emphasis: true },
+      ...(outgoing.length
+        ? [
+            {
+              label: 'Owed to customer',
+              amount: sum(
+                outgoing
+                  .filter((item) => item.status === 'POSTED')
+                  .map((item) => item.amount.minus(item.paidAmount)),
+              ).toFixed(2),
+            },
+          ]
+        : []),
     ],
     notes: [
       'Balances are current and cover complete confirmed bookings under current ownership, including joint ownership.',
@@ -154,10 +221,44 @@ export async function customerStatementReport(
           amount: p.amount.toFixed(2),
         })),
       },
+      ...(outgoing.length
+        ? [
+            {
+              title: 'Refunds and buybacks',
+              description: 'Amounts due or returned to this customer.',
+              columns: [
+                { key: 'date', label: 'Date', type: 'date' as const, width: 68 },
+                { key: 'reference', label: 'Reference', width: 88 },
+                { key: 'status', label: 'Status', type: 'status' as const, width: 72 },
+                { key: 'amount', label: 'Payable', type: 'money' as const, width: 80 },
+                { key: 'paid', label: 'Paid', type: 'money' as const, width: 80 },
+                { key: 'outstanding', label: 'Outstanding', type: 'money' as const, width: 82 },
+              ],
+              rows: outgoing.map((item) => ({
+                date: item.incurredAt.toISOString(),
+                reference: item.reference + '\n' + statementStatus(item.kind),
+                status: item.status,
+                amount: item.amount.toFixed(2),
+                paid: item.paidAmount.toFixed(2),
+                outstanding:
+                  item.status === 'POSTED' ? item.amount.minus(item.paidAmount).toFixed(2) : '0.00',
+              })),
+            },
+            {
+              title: 'Outgoing payment history',
+              description: 'Vouchers issued to the customer in the selected date range.',
+              columns: paymentColumns,
+              rows: outgoingPayments,
+            },
+          ]
+        : []),
     ],
   };
   const rows: ReportRow[] = statement.sections.flatMap((section, index) =>
-    section.rows.map((r) => ({ kind: index === 0 ? 'BOOKING' : 'PAYMENT', ...r })),
+    section.rows.map((r) => ({
+      kind: ['BOOKING', 'PAYMENT', 'OUTGOING_PAYABLE', 'OUTGOING_PAYMENT'][index] ?? 'PAYMENT',
+      ...r,
+    })),
   );
   return {
     kind: q.kind,

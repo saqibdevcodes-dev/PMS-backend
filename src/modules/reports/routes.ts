@@ -54,7 +54,16 @@ export function reportRoutes(app: Express) {
           'Financial reporting permission is required.',
           403,
         );
-      return report(ctx.projectId, q);
+      const scope =
+        q.kind === 'project-expense-report'
+          ? (
+              await db.userProjectAccess.findMany({
+                where: { userId: ctx.actor.id },
+                select: { projectId: true },
+              })
+            ).map(({ projectId }) => projectId)
+          : undefined;
+      return report(ctx.projectId, q, 1000, scope);
     },
   );
   endpoint(
@@ -102,7 +111,20 @@ export function reportRoutes(app: Express) {
         }),
       );
       if (job.kind === 'REPORT') {
-        const input = z.object({ report: reportQuery }).parse(job.payload);
+        const input = z
+          .object({ report: reportQuery, projectScope: z.array(z.uuid()).optional() })
+          .parse(job.payload);
+        if (input.projectScope) {
+          const permitted = await db.userProjectAccess.count({
+            where: { userId: ctx.actor.id, projectId: { in: input.projectScope } },
+          });
+          requireState(
+            permitted === input.projectScope.length,
+            'EXPORT_ACCESS_REVOKED',
+            'Project access changed. Request a new report export.',
+            403,
+          );
+        }
         if (financialReports.has(input.report.kind))
           requireState(
             ctx.actor.permissions.has('finance.read'),
