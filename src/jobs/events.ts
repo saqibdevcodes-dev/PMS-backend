@@ -56,6 +56,7 @@ export async function businessEvent(event: { id: string; payload: Prisma.JsonVal
   const input = z
     .object({ projectId: z.uuid(), kind: z.string(), entityId: z.string() })
     .parse(event.payload);
+  const title = input.kind === 'NDC issued' ? 'Clearance certificate issued' : input.kind;
   await transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Outbox" WHERE id=${event.id}::uuid FOR UPDATE`;
     const current = await tx.outbox.findUniqueOrThrow({ where: { id: event.id } });
@@ -73,8 +74,8 @@ export async function businessEvent(event: { id: string; payload: Prisma.JsonVal
         const n = await tx.notification.create({
           data: {
             userId: user.userId,
-            title: input.kind,
-            body: `A project record was updated: ${input.kind}.\nSign in to review it: ${webLink()}`,
+            title,
+            body: `${title}.\nSign in to view the details: ${webLink()}`,
             channel,
           },
         });
@@ -86,7 +87,7 @@ export async function businessEvent(event: { id: string; payload: Prisma.JsonVal
       await tx.notification.create({
         data: {
           customerId: customer.id,
-          title: input.kind,
+          title,
           body: 'Your property account has an update. Open your customer portal to view it.',
           channel: 'IN_APP',
         },
@@ -101,8 +102,8 @@ export async function businessEvent(event: { id: string; payload: Prisma.JsonVal
         const n = await tx.notification.create({
           data: {
             customerId: customer.id,
-            title: input.kind,
-            body: `Hello ${customer.name},\n\nYour property account has an update: ${input.kind}.\nPlease contact the project office or sign in to view it: ${webLink('/portal/login')}\n\nEtihad Real Estate`,
+            title,
+            body: `Hello ${customer.name},\n\n${title}.\nSign in to view the details: ${webLink('/portal/login')}\n\nEtihad Real Estate`,
             ...channel,
           },
         });

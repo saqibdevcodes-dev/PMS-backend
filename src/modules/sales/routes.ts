@@ -226,7 +226,7 @@ export function salesRoutes(app: Express) {
     { permission: 'bookings.read', summary: 'Booking with ownership history and payment position' },
     async (ctx, _b, _q, req) =>
       transaction(async (tx) => {
-        const booking = await sales.scopedBooking(tx, ctx, id(req));
+        const booking = await sales.scopedBooking(tx, ctx, id(req), true);
         return {
           ...booking,
           owners: await tx.bookingOwner.findMany({

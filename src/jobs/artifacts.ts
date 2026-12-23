@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { db, transaction, lock } from '../database/client.js';
-import { report, reportQuery } from '../modules/reports/service.js';
+import { financialReports, report, reportQuery } from '../modules/reports/service.js';
 import { putObject } from '../integrations/storage.js';
 import { found, requireState } from '../common/errors.js';
 import { emailUser, webLink } from '../common/notifications.js';
@@ -43,17 +43,7 @@ export async function generateArtifact(jobId: string) {
     );
     if (job.kind === 'REPORT') {
       const q = z.object({ report: reportQuery }).parse(job.payload).report;
-      if (
-        [
-          'ledger',
-          'vendor-ledger',
-          'cash-book',
-          'bank-book',
-          'trial-balance',
-          'income-statement',
-          'balance-sheet',
-        ].includes(q.kind)
-      )
+      if (financialReports.has(q.kind))
         requireState(
           grants.has('finance.read'),
           'EXPORT_ACCESS_REVOKED',
@@ -67,9 +57,24 @@ export async function generateArtifact(jobId: string) {
     const branding = await projectBranding(job.projectId);
     if (job.kind === 'REPORT') {
       const input = z
-        .object({ report: reportQuery, format: z.enum(['xlsx', 'pdf']) })
+        .object({
+          report: reportQuery,
+          format: z.enum(['xlsx', 'pdf']),
+          projectScope: z.array(z.uuid()).optional(),
+        })
         .parse(job.payload);
-      const result = await report(job.projectId, input.report, 50000);
+      if (input.projectScope) {
+        const permitted = await db.userProjectAccess.count({
+          where: { userId: job.createdBy, projectId: { in: input.projectScope } },
+        });
+        requireState(
+          permitted === input.projectScope.length,
+          'EXPORT_ACCESS_REVOKED',
+          'Project access changed. Request a new report export.',
+          403,
+        );
+      }
+      const result = await report(job.projectId, input.report, 50000, input.projectScope);
       const title = exportReportTitle(input.report.kind);
       extension = input.format;
       if (input.format === 'xlsx') {
@@ -94,6 +99,11 @@ export async function generateArtifact(jobId: string) {
                 currency: result.currency,
                 timezone: branding.timezone,
                 filters: input.report,
+                ...(['inventory', 'inventory-report', 'inventory-valuation-fifo'].includes(
+                  input.report.kind,
+                ) && Object.keys(result.summary).length
+                  ? { landSummary: result.summary }
+                  : {}),
               });
         mime = 'application/pdf';
       }
@@ -147,7 +157,7 @@ export async function generateArtifact(jobId: string) {
         tx,
         job.createdBy,
         job.kind === 'REPORT' ? 'Your report is ready' : 'Your document is ready',
-        `Your requested ${job.kind === 'REPORT' ? 'report' : 'document'} has been generated.\nJob reference: ${job.id}\n\nSign in to download it securely: ${webLink()}`,
+        `Sign in to download your ${job.kind === 'REPORT' ? 'report' : 'document'}: ${webLink()}\n\nDownload reference: ${job.id}`,
       );
     });
   } catch (error) {

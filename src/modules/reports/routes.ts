@@ -3,38 +3,17 @@ import { z } from 'zod';
 import { db } from '../../database/client.js';
 import { endpoint, id } from '../../common/http.js';
 import { found, requireState } from '../../common/errors.js';
-import { dashboard, report, reportQuery, queueExport, dealsProfitability } from './service.js';
+import {
+  dashboard,
+  report,
+  reportQuery,
+  financialReports,
+  queueExport,
+  dealsProfitability,
+} from './service.js';
 import { signedDownload } from '../../integrations/storage.js';
 import { calendarRoutes } from './calendar.js';
 const root = '/projects/:projectId';
-const financialReports = new Set([
-  'ledger',
-  'vendor-ledger',
-  'cash-book',
-  'bank-book',
-  'trial-balance',
-  'income-statement',
-  'balance-sheet',
-  'product-purchase-report',
-  'purchase-report',
-  'invoice-aging-purchase',
-  'purchase-order-report',
-  'detailed-purchase-report',
-  'purchase-return-report',
-  'pnl-cogs-periodic',
-  'pnl-stock-change-periodic',
-  'pnl-cogs',
-  'pnl-opening-closing-stock',
-  'productwise-profit-loss',
-  'invoicewise-profit-loss',
-  'clientwise-profit-loss',
-  'expense-report',
-  'detailed-expense-report',
-  'inventory-valuation-fifo',
-  'day-book',
-  'cash-flow',
-  'tax-report',
-]);
 export function reportRoutes(app: Express) {
   calendarRoutes(app);
   endpoint(
@@ -75,7 +54,16 @@ export function reportRoutes(app: Express) {
           'Financial reporting permission is required.',
           403,
         );
-      return report(ctx.projectId, q);
+      const scope =
+        q.kind === 'project-expense-report'
+          ? (
+              await db.userProjectAccess.findMany({
+                where: { userId: ctx.actor.id },
+                select: { projectId: true },
+              })
+            ).map(({ projectId }) => projectId)
+          : undefined;
+      return report(ctx.projectId, q, 1000, scope);
     },
   );
   endpoint(
@@ -123,7 +111,20 @@ export function reportRoutes(app: Express) {
         }),
       );
       if (job.kind === 'REPORT') {
-        const input = z.object({ report: reportQuery }).parse(job.payload);
+        const input = z
+          .object({ report: reportQuery, projectScope: z.array(z.uuid()).optional() })
+          .parse(job.payload);
+        if (input.projectScope) {
+          const permitted = await db.userProjectAccess.count({
+            where: { userId: ctx.actor.id, projectId: { in: input.projectScope } },
+          });
+          requireState(
+            permitted === input.projectScope.length,
+            'EXPORT_ACCESS_REVOKED',
+            'Project access changed. Request a new report export.',
+            403,
+          );
+        }
         if (financialReports.has(input.report.kind))
           requireState(
             ctx.actor.permissions.has('finance.read'),
