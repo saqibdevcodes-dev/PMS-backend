@@ -17,6 +17,7 @@ export type PdfReportOptions = {
   timezone?: string;
   generatedAt?: string;
   filters?: Record<string, unknown>;
+  landSummary?: Record<string, string | boolean>;
 };
 
 /** Paper tables with repeated headings and column bands for wide reports. */
@@ -138,6 +139,15 @@ export function pdfBuffer(
               text(line, left, y, width, 8, false, 'left', color.muted!);
               y += 13;
             }
+        }
+        if (!continued && options.landSummary) {
+          const summary = Object.entries(options.landSummary)
+            .map(([key, value]) => exportLabel(key) + ': ' + value)
+            .join(' / ');
+          for (const line of lines(summary, width, 8)) {
+            text(line, left, y, width, 8, false, 'left', color.muted!);
+            y += 13;
+          }
         }
         rule(y + 2);
         y += 17;

@@ -73,7 +73,12 @@ export async function customerDirectoryPage(
 export async function portfolioBookings(ctx: Context, where: Prisma.BookingWhereInput) {
   if (!ctx.actor.permissions.has('bookings.read')) return [];
   const bookings = await db.booking.findMany({
-    where: { AND: [where, { status: { not: 'CANCELLED' }, unit: { projectId: ctx.projectId } }] },
+    where: {
+      AND: [
+        where,
+        { status: { not: 'CANCELLED' }, boughtBackAt: null, unit: { projectId: ctx.projectId } },
+      ],
+    },
     select: {
       id: true,
       reference: true,
