@@ -35,6 +35,7 @@ vi.mock('../src/modules/auth/service.js', async (original) => ({
               'users.manage',
               'finance.read',
               'finance.post',
+              'inventory.create',
             ],
     ),
   }),
@@ -46,6 +47,7 @@ vi.mock('../src/integrations/storage.js', () => ({
 import { embedded, testDb as db, closeEmbedded } from './embedded-postgres.js';
 import { foundationRoutes } from '../src/modules/foundation/routes.js';
 import { financeRoutes } from '../src/modules/finance/routes.js';
+import { report } from '../src/modules/reports/service.js';
 import { AppError } from '../src/common/errors.js';
 import { routeDocs } from '../src/common/http.js';
 import { passwordHash } from '../src/modules/auth/service.js';
@@ -290,16 +292,126 @@ describe('project sellers, land allocation and protected deletion', () => {
         .remainingPlotArea,
     ).toBe('80.00');
     await patch('/projects/' + created.id, { nonPlotAreas: [{ name: 'Park', area: '21' }] }).expect(
-      422,
+      200,
     );
     await patch('/projects/' + created.id, { purchasedArea: null }).expect(422);
     await patch('/projects/' + created.id, { plotAreaUnit: 'kanal' }).expect(422);
     await create({ ...body, nonPlotAreas: [{ name: 'Park', area: '-1' }] }).expect(422);
-    await create({ ...body, nonPlotAreas: [{ name: 'Park', area: '0' }] }).expect(422);
+    const zero = await create({ ...body, nonPlotAreas: [{ name: 'Park', area: '0' }] }).expect(201);
+    expect(zero.body.data.landUse.netPlotArea).toBe('100.00');
     await create({ ...body, purchasedArea: '10' }).expect(422);
     expect(
       (await db.project.findUniqueOrThrow({ where: { id: created.id } })).nonPlotAreas,
-    ).toEqual(body.nonPlotAreas);
+    ).toEqual([{ name: 'Park', area: '21' }]);
+  });
+
+  it('normalizes wastage and allocated plots without changing the original area', async () => {
+    const created = (
+      await create({
+        purchasedArea: '100',
+        plannedPlotCount: 20,
+        plannedPlotArea: '100',
+        plotAreaUnit: 'marla',
+        nonPlotAreas: [
+          { name: 'Roads', area: '20' },
+          { name: 'Parks', area: '10' },
+        ],
+      }).expect(201)
+    ).body.data;
+    const path = '/projects/' + created.id;
+    expect((await get(path).expect(200)).body.data.landUse).toMatchObject({
+      purchasedArea: '100.00',
+      nonPlotArea: '30.00',
+      wastagePercentage: '30.00',
+      netPlotArea: '70.00',
+      allocatedArea: '0.00',
+      remainingAvailableArea: '70.00',
+    });
+    const wastage = (area: string, unit?: string) =>
+      patch(path, {
+        nonPlotAreas: [{ name: 'Roads', area, ...(unit ? { unit } : {}) }],
+      });
+    expect((await wastage('20').expect(200)).body.data.landUse.netPlotArea).toBe('80.00');
+    expect(
+      (await patch(path, { nonPlotAreas: [] }).expect(200)).body.data.landUse.netPlotArea,
+    ).toBe('100.00');
+    expect((await wastage('100').expect(200)).body.data.landUse.netPlotArea).toBe('0.00');
+    await wastage('110').expect(422);
+    await wastage('-10').expect(422);
+    await wastage('1', 'unknown').expect(422);
+    await wastage('6750', 'sq ft').expect(422);
+    expect((await wastage('1.5', 'kanal').expect(200)).body.data.landUse.netPlotArea).toBe('70.00');
+    await patch(path, { marlaSquareFeet: '225' }).expect(200);
+    expect((await wastage('6750', 'sq ft').expect(200)).body.data.landUse.netPlotArea).toBe(
+      '70.00',
+    );
+    const addPlot = (number: string, size: string, measurementUnit: string) =>
+      request(app)
+        .post('/api/v1' + path + '/units')
+        .set('Authorization', 'Bearer editor')
+        .send({ number, type: 'RESIDENTIAL_PLOT', size, measurementUnit, price: '1000' });
+    const plot = await addPlot('Land test A', '2', 'kanal').expect(201);
+    await db.unit.update({ where: { id: plot.body.data.id }, data: { status: 'SOLD' } });
+    await addPlot('Land test B', '2250', 'sq ft').expect(201);
+    const capacity = (await get(path + '/plot-capacity').expect(200)).body.data;
+    expect(capacity).toMatchObject({
+      usedPlotArea: '50.00',
+      remainingPlotArea: '20.00',
+      unmatchedPlotCount: 0,
+    });
+    await addPlot('Over limit', '21', 'marla').expect(422);
+    await wastage('51').expect(422);
+    await patch(path, { purchasedArea: '79.99' }).expect(422);
+    expect((await get(path).expect(200)).body.data.landUse).toMatchObject({
+      purchasedArea: '100.00',
+      nonPlotArea: '30.00',
+      remainingAvailableArea: '20.00',
+    });
+    const inventory = await report(created.id, { kind: 'inventory-report' });
+    expect(inventory.summary).toMatchObject({
+      netSaleableArea: '70.00 marla',
+      allocatedPlotArea: '50.00 marla',
+      remainingAvailableArea: '20.00 marla',
+    });
+  });
+
+  it('converts land without a plan and flags ambiguous historical areas', async () => {
+    const created = (
+      await create({
+        purchasedArea: '5',
+        plotAreaUnit: 'kanal',
+        nonPlotAreas: [{ name: 'Parks', area: '30', unit: 'marla' }],
+      }).expect(201)
+    ).body.data;
+    const path = '/projects/' + created.id;
+    expect(created.landUse.netPlotArea).toBe('3.50');
+    await create({ purchasedArea: '0', plotAreaUnit: 'marla' }).expect(422);
+    await create({ purchasedArea: '100' }).expect(422);
+    for (const [marlaSquareFeet, area] of [
+      ['250', '7500'],
+      ['272.25', '8167.50'],
+    ]) {
+      const result = await create({
+        purchasedArea: '100',
+        plotAreaUnit: 'marla',
+        marlaSquareFeet,
+        nonPlotAreas: [{ name: 'Roads', area, unit: 'sq ft' }],
+      }).expect(201);
+      expect(result.body.data.landUse.netPlotArea).toBe('70.00');
+    }
+    const legacy = [{ name: 'Old area', area: '4' }];
+    await db.project.update({
+      where: { id: created.id },
+      data: { plotAreaUnit: null, nonPlotAreas: legacy },
+    });
+    expect((await get(path).expect(200)).body.data.landUse).toMatchObject({
+      needsReview: true,
+      netPlotArea: null,
+    });
+    await patch(path, { location: 'A separate metadata edit' }).expect(200);
+    expect(
+      (await db.project.findUniqueOrThrow({ where: { id: created.id } })).nonPlotAreas,
+    ).toEqual(legacy);
   });
 
   it('requires the signed-in administrator password and explicit property count confirmation, then deletes only that project', async () => {

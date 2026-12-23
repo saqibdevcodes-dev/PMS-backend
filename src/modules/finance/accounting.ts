@@ -1,6 +1,23 @@
 import type { Express } from 'express';
+import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { centralizedExpenseRoutes } from './expense-routes.js';
+import {
+  expenseAmounts,
+  expensePaymentFilters,
+  expensePaymentWhere,
+  supplierExpensePosition,
+} from './expense-service.js';
 import { z } from 'zod';
+import { DateTime } from 'luxon';
+import {
+  expenseCategories,
+  expenseMethod,
+  expenseSearch,
+  expenseType,
+  readExpenseCategories,
+  voucherCompany,
+} from './expense-config.js';
 import { db, lock, transaction } from '../../database/client.js';
 import { found, requireState } from '../../common/errors.js';
 import { endpoint, id, pageQuery, paged, pagination, uuid } from '../../common/http.js';
@@ -9,7 +26,7 @@ import { audit, reference } from '../../common/operations.js';
 import { postJournal, reverseJournal } from './service.js';
 
 const root = '/projects/:projectId';
-const paymentMethods = z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'CARD', 'OTHER']);
+const paymentMethods = expenseMethod;
 
 const supplierPaymentBody = z
   .object({
@@ -24,24 +41,8 @@ const supplierPaymentBody = z
   })
   .strict();
 
-const expenseBody = z
-  .object({
-    purchaseId: uuid.nullable().optional(),
-    unitId: uuid.nullable().optional(),
-    vendorId: uuid.nullable().optional(),
-    expenseAccountId: uuid,
-    paymentAccountId: uuid,
-    category: z.string().trim().min(2).max(100),
-    treatment: z.enum(['OPERATING', 'CAPITALIZED']).default('OPERATING'),
-    description: z.string().trim().min(3).max(1000),
-    amount: money.refine((value) => decimal(value).gt(0), 'Amount must be greater than zero.'),
-    incurredAt: z.iso.datetime(),
-    method: paymentMethods,
-    transactionReference: z.string().trim().max(200).nullable().optional(),
-  })
-  .strict();
-
 export function accountingCompletionRoutes(app: Express) {
+  centralizedExpenseRoutes(app);
   endpoint(
     app,
     'get',
@@ -112,6 +113,28 @@ export function accountingCompletionRoutes(app: Express) {
           }),
           'Choose an active cash or bank asset account.',
         );
+        if (body.transactionReference && ['BANK_TRANSFER', 'CHEQUE'].includes(body.method)) {
+          const where = {
+            projectId: ctx.projectId,
+            paymentAccountId: paymentAccount.id,
+            method: body.method,
+            status: 'POSTED',
+            transactionReference: {
+              equals: body.transactionReference,
+              mode: 'insensitive' as const,
+            },
+          };
+          const duplicates = await Promise.all([
+            tx.paymentVoucher.count({ where }),
+            tx.supplierPayment.count({ where }),
+          ]);
+          requireState(
+            duplicates.every((count) => !count),
+            'DUPLICATE_PAYMENT_REFERENCE',
+            'This bank reference or cheque number is already on a posted voucher.',
+            409,
+          );
+        }
         const purchase = body.purchaseId
           ? found(
               await tx.propertyPurchase.findFirst({
@@ -131,7 +154,10 @@ export function accountingCompletionRoutes(app: Express) {
             where: { purchaseId: purchase.id, status: 'POSTED' },
             _sum: { amount: true },
           });
-          const outstanding = purchase.price.minus(allocated._sum.amount ?? 0);
+          const reserved = await supplierExpensePosition(tx, purchase.id);
+          const outstanding = purchase.price
+            .minus(allocated._sum.amount ?? 0)
+            .minus(reserved.reserved);
           requireState(
             decimal(body.amount).lte(outstanding),
             'PAYMENT_EXCEEDS_PURCHASE_BALANCE',
@@ -224,202 +250,368 @@ export function accountingCompletionRoutes(app: Express) {
   endpoint(
     app,
     'get',
-    root + '/expenses',
+    root + '/expense-settings',
     {
       permission: 'finance.read',
-      summary: 'List centralized operating and capitalized expenses',
-      query: pageQuery.extend({
-        accountId: uuid.optional(),
+      summary: 'Get project expense categories and cash and bank accounts',
+    },
+    async (ctx) => {
+      const [setting, accounting, banks, recorded, company] = await Promise.all([
+        db.projectSetting.findUnique({
+          where: { projectId_key: { projectId: ctx.projectId, key: 'expenseCategories' } },
+        }),
+        db.projectSetting.findUnique({
+          where: { projectId_key: { projectId: ctx.projectId, key: 'accounting' } },
+        }),
+        db.bankAccount.findMany({
+          where: { projectId: ctx.projectId, account: { active: true, type: 'ASSET' } },
+          select: { accountId: true, name: true },
+        }),
+        db.expense.findMany({
+          where: { projectId: ctx.projectId },
+          distinct: ['category'],
+          select: { category: true },
+          orderBy: { category: 'asc' },
+        }),
+        db.projectSetting.findUnique({
+          where: { projectId_key: { projectId: ctx.projectId, key: 'voucherCompany' } },
+        }),
+      ]);
+      const cashId = (accounting?.value as { cash?: string } | null)?.cash;
+      const cash = cashId
+        ? await db.account.findFirst({
+            where: { id: cashId, projectId: ctx.projectId, active: true, type: 'ASSET' },
+            select: { id: true, name: true },
+          })
+        : null;
+      return {
+        categories: readExpenseCategories(setting?.value),
+        company: company ? voucherCompany.parse(company.value) : null,
+        cash,
+        banks,
+        recordedCategories: recorded.map(({ category }) => category),
+      };
+    },
+  );
+
+  endpoint(
+    app,
+    'patch',
+    root + '/expense-settings',
+    {
+      permission: 'settings.manage',
+      summary: 'Configure project expense categories and optional expense account mappings',
+      body: z
+        .object({ categories: expenseCategories, company: voucherCompany.optional() })
+        .strict(),
+    },
+    async (ctx, { categories, company }) =>
+      transaction(async (tx) => {
+        await lock(tx, 'Project', ctx.projectId);
+        const ids = [
+          ...new Set(categories.flatMap(({ accountId }) => (accountId ? [accountId] : []))),
+        ];
+        requireState(
+          (await tx.account.count({
+            where: { id: { in: ids }, projectId: ctx.projectId, active: true, type: 'EXPENSE' },
+          })) === ids.length,
+          'INVALID_EXPENSE_MAPPING',
+          'Choose an active expense account from this project.',
+          422,
+        );
+        const projectId = ctx.projectId;
+        await tx.projectSetting.upsert({
+          where: { projectId_key: { projectId, key: 'expenseCategories' } },
+          update: { value: categories },
+          create: { projectId, key: 'expenseCategories', value: categories },
+        });
+        await audit(tx, ctx, 'expense.categories_updated', projectId, { categories });
+        if (company) {
+          await tx.projectSetting.upsert({
+            where: { projectId_key: { projectId, key: 'voucherCompany' } },
+            update: { value: company },
+            create: { projectId, key: 'voucherCompany', value: company },
+          });
+          await audit(tx, ctx, 'expense.voucher_company_updated', projectId, { company });
+        }
+        return { categories: readExpenseCategories(categories) };
+      }),
+  );
+
+  endpoint(
+    app,
+    'get',
+    root + '/expense-history',
+    {
+      permission: 'finance.read',
+      summary: 'View historical purchase and sale expenses in their original records',
+      query: pageQuery.pick({ page: true, limit: true, sort: true }).extend({
+        source: z.enum(['PURCHASE', 'SALE']),
         unitId: uuid.optional(),
-        purchaseId: uuid.optional(),
-        category: z.string().max(100).optional(),
-        treatment: z.enum(['OPERATING', 'CAPITALIZED']).optional(),
       }),
     },
     async (ctx, _body, query) => {
-      const where = {
-        projectId: ctx.projectId,
-        expenseAccountId: query.accountId,
-        unitId: query.unitId,
-        purchaseId: query.purchaseId,
-        category: query.category,
-        treatment: query.treatment,
-        status: query.status,
-        ...(query.from || query.to
-          ? {
-              incurredAt: {
-                gte: query.from ? new Date(query.from) : undefined,
-                lt: query.to ? new Date(`${query.to}T23:59:59.999Z`) : undefined,
-              },
-            }
-          : {}),
-        ...(query.search
-          ? { description: { contains: query.search, mode: 'insensitive' as const } }
-          : {}),
-      };
-      const [items, total, totals] = await Promise.all([
-        db.expense.findMany({
+      const projectId = ctx.projectId;
+      if (query.source === 'PURCHASE') {
+        const where = {
+          projectId,
+          unitId: query.unitId,
+          OR: [
+            { otherCosts: { gt: 0 } },
+            { taxes: { gt: 0 } },
+            { legalFees: { gt: 0 } },
+            { brokerage: { gt: 0 } },
+          ],
+        };
+        const [items, total] = await db.$transaction([
+          db.propertyPurchase.findMany({
+            where,
+            ...pagination(query),
+            orderBy: [{ purchaseDate: query.sort }, { id: query.sort }],
+            select: {
+              id: true,
+              reference: true,
+              purchaseDate: true,
+              status: true,
+              expenseItems: true,
+              otherCosts: true,
+              taxes: true,
+              legalFees: true,
+              brokerage: true,
+              unit: { select: { number: true } },
+            },
+          }),
+          db.propertyPurchase.count({ where }),
+        ]);
+        return paged(
+          items.map(
+            ({
+              purchaseDate,
+              expenseItems,
+              otherCosts,
+              taxes,
+              legalFees,
+              brokerage,
+              ...record
+            }) => {
+              const lines = Array.isArray(expenseItems)
+                ? (expenseItems as { name: string; amount: string }[])
+                : [];
+              const extra = otherCosts.minus(sum(lines.map((item) => item.amount)));
+              return {
+                ...record,
+                date: purchaseDate.toISOString().slice(0, 10),
+                items: [
+                  ...lines,
+                  ...[
+                    { name: 'Taxes and stamp duty', amount: taxes },
+                    { name: 'Legal and documentation fees', amount: legalFees },
+                    { name: 'Dealer commission', amount: brokerage },
+                    { name: 'Other historical costs', amount: extra },
+                  ]
+                    .filter((item) => item.amount.gt(0))
+                    .map((item) => ({ name: item.name, amount: item.amount.toFixed(2) })),
+                ],
+                amount: otherCosts.plus(taxes).plus(legalFees).plus(brokerage),
+              };
+            },
+          ),
+          total,
+          query,
+        );
+      }
+      const where = { unit: { projectId }, unitId: query.unitId, sellingExpensesTotal: { gt: 0 } };
+      const [items, total] = await db.$transaction([
+        db.booking.findMany({
           where,
           ...pagination(query),
-          include: {
-            expenseAccount: { select: { id: true, code: true, name: true } },
-            paymentAccount: { select: { id: true, code: true, name: true } },
-            unit: { select: { id: true, number: true } },
-            purchase: { select: { id: true, reference: true, title: true } },
-            vendor: { select: { id: true, name: true } },
-            journal: { select: { id: true, reference: true } },
+          orderBy: [{ createdAt: query.sort }, { id: query.sort }],
+          select: {
+            id: true,
+            reference: true,
+            createdAt: true,
+            status: true,
+            sellingExpenseItems: true,
+            sellingExpensesTotal: true,
+            unit: { select: { number: true } },
           },
-          orderBy: [{ incurredAt: query.sort }, { id: query.sort }],
         }),
-        db.expense.count({ where }),
-        db.expense.groupBy({
-          by: ['treatment'],
-          where: { ...where, status: 'POSTED' },
-          _sum: { amount: true },
-        }),
+        db.booking.count({ where }),
       ]);
-      return {
-        ...paged(items, total, query),
-        summary: Object.fromEntries(
-          totals.map((entry) => [entry.treatment, entry._sum.amount?.toFixed(2) ?? '0.00']),
-        ),
-      };
+      return paged(
+        items.map(({ createdAt, sellingExpenseItems, sellingExpensesTotal, ...record }) => ({
+          ...record,
+          date: createdAt,
+          items: sellingExpenseItems,
+          amount: sellingExpensesTotal,
+        })),
+        total,
+        query,
+      );
     },
   );
 
   endpoint(
     app,
-    'post',
+    'get',
     root + '/expenses',
     {
-      permission: 'finance.post',
-      summary: 'Post an independent expense with an optional property or purchase link',
-      body: expenseBody,
-      status: 201,
+      permission: 'finance.read',
+      summary: 'List expenses, payables and acquisition transactions',
+      query: pageQuery
+        .extend({
+          ...expensePaymentFilters,
+          accountId: uuid.optional(),
+          unitId: uuid.optional(),
+          purchaseId: uuid.optional(),
+          category: z.string().max(100).optional(),
+          expenseType: expenseType.optional(),
+          treatment: z
+            .enum(['OPERATING', 'CAPITALIZED', 'SUPPLIER_SETTLEMENT', 'CUSTOMER_REFUND'])
+            .optional(),
+          method: paymentMethods.optional(),
+        })
+        .refine((q) => !q.from || !q.to || q.from <= q.to, 'Invalid date range'),
     },
-    async (ctx, body) =>
-      transaction(async (tx) => {
-        const expectedType = body.treatment === 'OPERATING' ? 'EXPENSE' : 'ASSET';
-        const expenseAccount = found(
-          await tx.account.findFirst({
-            where: {
-              id: body.expenseAccountId,
-              projectId: ctx.projectId,
-              type: expectedType,
-              active: true,
+    async (ctx, _body, query) => {
+      const project = found(
+        await db.project.findUnique({
+          where: { id: ctx.projectId },
+          select: { timezone: true },
+        }),
+      );
+      const zone = project.timezone;
+      const today = DateTime.now().setZone(zone).startOf('day');
+      const where: Prisma.ExpenseWhereInput = {
+        projectId: ctx.projectId,
+        expenseAccountId: query.accountId,
+        unitId:
+          query.unitId ??
+          (query.expenseType === 'GENERAL'
+            ? null
+            : query.expenseType === 'PROPERTY'
+              ? { not: null }
+              : undefined),
+        purchaseId: query.purchaseId,
+        category: query.category,
+        ...expensePaymentWhere(query),
+        treatment: query.treatment,
+        status: query.status,
+        ...(query.expenseType === 'GENERAL' && query.unitId
+          ? { unitId: { equals: query.unitId, in: [] } }
+          : {}),
+        incurredAt: {
+          gte: query.from
+            ? DateTime.fromISO(query.from, { zone }).startOf('day').toJSDate()
+            : undefined,
+          lt: query.to
+            ? DateTime.fromISO(query.to, { zone }).plus({ days: 1 }).startOf('day').toJSDate()
+            : undefined,
+        },
+        ...expenseSearch(query.search),
+      };
+      const posted = [where, { status: 'POSTED' }];
+      const [items, total, treatments, types, kinds, todays] = await db.$transaction(
+        [
+          db.expense.findMany({
+            where,
+            ...pagination(query),
+            include: {
+              expenseAccount: { select: { id: true, code: true, name: true } },
+              paymentAccount: { select: { id: true, code: true, name: true } },
+              unit: { select: { id: true, number: true } },
+              purchase: { select: { id: true, reference: true, title: true } },
+              vendor: { select: { id: true, name: true } },
+              journal: { select: { id: true, reference: true } },
+              document: ctx.actor.permissions.has('documents.read')
+                ? { select: { name: true } }
+                : false,
             },
+            orderBy: [{ incurredAt: query.sort }, { id: query.sort }],
           }),
-          body.treatment === 'OPERATING'
-            ? 'Operating expenses require an active expense account.'
-            : 'Capitalized costs require an active asset or work-in-progress account.',
-        );
-        const paymentAccount = found(
-          await tx.account.findFirst({
-            where: {
-              id: body.paymentAccountId,
-              projectId: ctx.projectId,
-              type: 'ASSET',
-              active: true,
-            },
+          db.expense.count({ where }),
+          db.expense.groupBy({
+            by: ['treatment'],
+            orderBy: { treatment: 'asc' },
+            where: { AND: posted },
+            _sum: { amount: true },
           }),
-          'Choose an active cash or bank asset account.',
-        );
-        const purchase = body.purchaseId
-          ? found(
-              await tx.propertyPurchase.findFirst({
-                where: { id: body.purchaseId, projectId: ctx.projectId, status: 'POSTED' },
-              }),
-            )
-          : null;
-        const unit = body.unitId
-          ? found(await tx.unit.findFirst({ where: { id: body.unitId, projectId: ctx.projectId } }))
-          : null;
-        if (purchase?.unitId && unit)
-          requireState(
-            purchase.unitId === unit.id,
-            'PROPERTY_PURCHASE_MISMATCH',
-            'The selected property is not linked to this purchase.',
-            422,
-          );
-        if (body.vendorId)
-          found(
-            await tx.vendor.findFirst({ where: { id: body.vendorId, projectId: ctx.projectId } }),
-          );
-        const expenseId = randomUUID();
-        const journal = await postJournal(tx, ctx, {
-          source: 'EXPENSE',
-          sourceId: expenseId,
-          description: body.description,
-          postedAt: new Date(body.incurredAt),
-          lines: [
-            {
-              accountId: expenseAccount.id,
-              vendorId: body.vendorId,
-              debit: body.amount,
-              credit: '0',
+          db.expense.groupBy({
+            by: ['unitId'],
+            orderBy: { unitId: 'asc' },
+            where: { AND: posted },
+            _sum: { amount: true },
+          }),
+          db.expense.groupBy({
+            by: ['kind', 'treatment'],
+            orderBy: { kind: 'asc' },
+            where: { AND: posted },
+            _sum: { amount: true, paidAmount: true },
+          }),
+          db.expense.aggregate({
+            where: {
+              AND: [
+                ...posted,
+                {
+                  incurredAt: {
+                    gte: today.toJSDate(),
+                    lt: today.plus({ days: 1 }).toJSDate(),
+                  },
+                },
+              ],
             },
-            { accountId: paymentAccount.id, debit: '0', credit: body.amount },
-          ],
-        });
-        const record = await tx.expense.create({
-          data: {
-            id: expenseId,
-            projectId: ctx.projectId,
-            purchaseId: purchase?.id,
-            unitId: unit?.id ?? purchase?.unitId,
-            vendorId: body.vendorId,
-            expenseAccountId: expenseAccount.id,
-            paymentAccountId: paymentAccount.id,
-            reference: await reference(tx, 'EXP'),
-            category: body.category,
-            treatment: body.treatment,
-            description: body.description,
-            amount: body.amount,
-            incurredAt: new Date(body.incurredAt),
-            method: body.method,
-            transactionReference: body.transactionReference,
-            journalId: journal.id,
-            createdBy: ctx.actor.id,
-          },
-          include: { expenseAccount: true, paymentAccount: true, unit: true, purchase: true },
-        });
-        await audit(tx, ctx, 'expense.posted', record.id, {
-          treatment: record.treatment,
-          amount: record.amount.toFixed(2),
-          unitId: record.unitId,
-        });
-        return record;
-      }),
-  );
-
-  endpoint(
-    app,
-    'post',
-    root + '/expenses/:id/reverse',
-    {
-      permission: 'finance.reverse',
-      summary: 'Reverse an expense while retaining its audit history',
-      body: z.object({ reason: z.string().trim().min(3).max(1000) }).strict(),
+            _sum: { amount: true },
+          }),
+        ],
+        { isolationLevel: 'RepeatableRead' },
+      );
+      return {
+        ...paged(
+          items.map((item) => ({
+            ...item,
+            ...expenseAmounts(item),
+            expenseType: item.unitId ? 'PROPERTY' : 'GENERAL',
+          })),
+          total,
+          query,
+        ),
+        summary: {
+          ...Object.fromEntries(
+            treatments.map((entry) => [entry.treatment, entry._sum?.amount?.toFixed(2) ?? '0.00']),
+          ),
+          total: sum(types.map((entry) => entry._sum?.amount ?? 0)).toFixed(2),
+          property: sum(
+            types.filter((entry) => entry.unitId).map((entry) => entry._sum?.amount ?? 0),
+          ).toFixed(2),
+          general: (types.find((entry) => !entry.unitId)?._sum?.amount ?? decimal(0)).toFixed(2),
+          paid: sum(kinds.map((entry) => entry._sum?.paidAmount ?? 0)).toFixed(2),
+          outstanding: sum(
+            kinds.map((entry) =>
+              decimal(entry._sum?.amount ?? 0).minus(entry._sum?.paidAmount ?? 0),
+            ),
+          ).toFixed(2),
+          operating: sum(
+            kinds
+              .filter(
+                (entry) =>
+                  entry.treatment === 'OPERATING' && ['LEGACY', 'OPERATING'].includes(entry.kind),
+              )
+              .map((entry) => entry._sum?.amount ?? 0),
+          ).toFixed(2),
+          buybacks: sum(
+            kinds
+              .filter((entry) => entry.kind === 'BUYBACK')
+              .map((entry) => entry._sum?.amount ?? 0),
+          ).toFixed(2),
+          refunds: sum(
+            kinds
+              .filter((entry) => entry.kind === 'CUSTOMER_REFUND')
+              .map((entry) => entry._sum?.amount ?? 0),
+          ).toFixed(2),
+          today: todays._sum.amount?.toFixed(2) ?? '0.00',
+        },
+      };
     },
-    async (ctx, body, _query, req) =>
-      transaction(async (tx) => {
-        await lock(tx, 'Expense', id(req));
-        const expense = found(
-          await tx.expense.findFirst({ where: { id: id(req), projectId: ctx.projectId } }),
-        );
-        requireState(
-          expense.status === 'POSTED',
-          'ALREADY_REVERSED',
-          'Expense is already reversed.',
-        );
-        const reversal = await reverseJournal(tx, ctx, expense.journalId, body.reason);
-        const result = await tx.expense.update({
-          where: { id: expense.id },
-          data: { status: 'REVERSED', reversalId: reversal.id },
-        });
-        await audit(tx, ctx, 'expense.reversed', expense.id, { reason: body.reason });
-        return result;
-      }),
   );
 
   endpoint(
@@ -691,6 +883,26 @@ export function accountingCompletionRoutes(app: Express) {
               },
               orderBy: { purchaseDate: 'asc' },
             },
+            expenses: {
+              where: { status: 'POSTED', kind: { not: 'LEGACY' } },
+              include: {
+                purchase: { select: { reference: true } },
+                allocations: {
+                  include: {
+                    voucher: {
+                      select: {
+                        id: true,
+                        reference: true,
+                        paidAt: true,
+                        method: true,
+                        status: true,
+                        paymentAccount: { select: { name: true } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
             supplierPayments: {
               where: { status: 'POSTED' },
               include: {
@@ -703,7 +915,12 @@ export function accountingCompletionRoutes(app: Express) {
         }),
       );
       const purchases = vendor.purchases.map((purchase) => {
-        const paid = sum(purchase.payments.map((payment) => payment.amount));
+        const paid = sum([
+          ...purchase.payments.map((payment) => payment.amount),
+          ...vendor.expenses
+            .filter((expense) => expense.purchaseId === purchase.id)
+            .map((expense) => expense.paidAmount),
+        ]);
         return {
           id: purchase.id,
           reference: purchase.reference,
@@ -725,6 +942,12 @@ export function accountingCompletionRoutes(app: Express) {
           .map((payment) => payment.amount),
       );
       const allPayments = allocatedPayments.plus(unallocatedPayments);
+      const supplierExpenses = vendor.expenses.filter(
+        (expense) => expense.kind !== 'SUPPLIER_PAYMENT',
+      );
+      const expenseOutstanding = sum(
+        supplierExpenses.map((expense) => expense.amount.minus(expense.paidAmount)),
+      );
       return {
         supplier: {
           id: vendor.id,
@@ -740,9 +963,35 @@ export function accountingCompletionRoutes(app: Express) {
           outstanding: purchaseAmount.minus(allocatedPayments).toFixed(2),
           unallocatedPayments: unallocatedPayments.toFixed(2),
           supplierLedgerBalance: purchaseAmount.minus(allPayments).toFixed(2),
+          ...(supplierExpenses.length
+            ? {
+                expenseOutstanding: expenseOutstanding.toFixed(2),
+                totalPayable: purchaseAmount.minus(allPayments).plus(expenseOutstanding).toFixed(2),
+              }
+            : {}),
         },
         purchases,
-        payments: vendor.supplierPayments,
+        payments: [
+          ...vendor.supplierPayments,
+          ...vendor.expenses.flatMap((expense) =>
+            expense.allocations.map(({ voucher, amount }) => ({
+              ...voucher,
+              id: voucher.id + ':' + expense.id,
+              amount,
+              purchase: expense.purchase,
+              expenseReference: expense.reference,
+            })),
+          ),
+        ].sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime()),
+        expenses: supplierExpenses.map((expense) => ({
+          id: expense.id,
+          reference: expense.reference,
+          incurredAt: expense.incurredAt,
+          category: expense.category,
+          amount: expense.amount,
+          paid: expense.paidAmount,
+          outstanding: expense.amount.minus(expense.paidAmount),
+        })),
       };
     },
   );
@@ -773,7 +1022,7 @@ export function accountingCompletionRoutes(app: Express) {
               orderBy: { incurredAt: 'asc' },
             },
             bookings: {
-              where: { status: { in: ['DRAFT', 'CONFIRMED'] } },
+              where: { status: { in: ['DRAFT', 'CONFIRMED'] }, boughtBackAt: null },
               include: {
                 customer: { select: { id: true, name: true } },
                 payments: { where: { status: 'CLEARED' }, orderBy: { paidAt: 'asc' } },
@@ -789,7 +1038,23 @@ export function accountingCompletionRoutes(app: Express) {
         }),
       );
       const purchase = unit.purchases[0];
-      const paidToSupplier = sum(purchase?.payments.map((payment) => payment.amount) ?? []);
+      const paidToSupplier = sum([
+        ...(purchase?.payments.map((payment) => payment.amount) ?? []),
+        ...unit.expenses
+          .filter(
+            (expense) => expense.kind === 'SUPPLIER_PAYMENT' && expense.purchaseId === purchase?.id,
+          )
+          .map((expense) => expense.paidAmount),
+      ]);
+      const buybacks = unit.expenses
+        .filter((expense) => expense.kind === 'BUYBACK')
+        .sort((a, b) => (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0));
+      const currentBuyback = buybacks.find((expense) => expense.completedAt);
+      const dealExpenses = unit.expenses.filter(
+        (expense) =>
+          ['LEGACY', 'OPERATING', 'CAPITALIZED'].includes(expense.kind) &&
+          (!currentBuyback?.completedAt || expense.incurredAt >= currentBuyback.completedAt),
+      );
       const booking = unit.bookings[0];
       const received = sum(booking?.payments.map((payment) => payment.amount) ?? []);
       const receivable = sum(
@@ -800,20 +1065,21 @@ export function accountingCompletionRoutes(app: Express) {
         ) ?? [],
       );
       const operatingExpenses = sum(
-        unit.expenses
+        dealExpenses
           .filter((expense) => expense.treatment === 'OPERATING')
           .map((expense) => expense.amount),
       );
       const capitalizedCosts = sum(
-        unit.expenses
+        dealExpenses
           .filter((expense) => expense.treatment === 'CAPITALIZED')
           .map((expense) => expense.amount),
       );
-      const acquisitionCost = purchase?.total ?? decimal(0);
+      const acquisitionCost = currentBuyback?.amount ?? purchase?.total ?? decimal(0);
       const propertyCost = acquisitionCost.plus(capitalizedCosts);
       const sellingCosts = (booking?.brokerageFee ?? decimal(0)).plus(
         booking?.sellingExpensesTotal ?? 0,
       );
+      const totalDealCost = propertyCost.plus(sellingCosts).plus(operatingExpenses);
       return {
         property: {
           id: unit.id,
@@ -833,6 +1099,7 @@ export function accountingCompletionRoutes(app: Express) {
               payments: purchase.payments,
             }
           : null,
+        buybacks,
         expenses: {
           operating: operatingExpenses.toFixed(2),
           capitalized: capitalizedCosts.toFixed(2),
@@ -856,13 +1123,11 @@ export function accountingCompletionRoutes(app: Express) {
         profitability: {
           propertyCost: propertyCost.toFixed(2),
           sellingCosts: sellingCosts.toFixed(2),
-          totalDealCost: propertyCost.plus(sellingCosts).toFixed(2),
-          projectedProfit: booking
-            ? booking.total.minus(propertyCost).minus(sellingCosts).toFixed(2)
-            : null,
+          totalDealCost: totalDealCost.toFixed(2),
+          projectedProfit: booking ? booking.total.minus(totalDealCost).toFixed(2) : null,
           realizedProfit:
             booking?.status === 'CONFIRMED' && received.gte(booking.total)
-              ? booking.total.minus(propertyCost).minus(sellingCosts).toFixed(2)
+              ? booking.total.minus(totalDealCost).toFixed(2)
               : null,
           operatingExpenses: operatingExpenses.toFixed(2),
         },
