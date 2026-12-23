@@ -280,6 +280,14 @@ export function documentRoutes(app: Express) {
           where: { id: id(req), projectId: ctx.projectId },
         }),
       );
+      requireState(
+        !(await db.expenseAttachment.count({
+          where: { documentId: document.id, expense: { status: { not: 'DRAFT' } } },
+        })),
+        'DOCUMENT_ATTACHED_TO_POSTED_EXPENSE',
+        'This file is part of a posted expense record. Upload a new version as a separate document.',
+        409,
+      );
       if (document.userId)
         requireState(
           ctx.actor.permissions.has('users.manage'),
@@ -324,6 +332,14 @@ export function documentRoutes(app: Express) {
       await putObject(key, file.buffer, mime);
       try {
         return await transaction(async (tx) => {
+          requireState(
+            !(await tx.expenseAttachment.count({
+              where: { documentId: document.id, expense: { status: { not: 'DRAFT' } } },
+            })),
+            'DOCUMENT_ATTACHED_TO_POSTED_EXPENSE',
+            'This file is part of a posted expense record. Upload a new version as a separate document.',
+            409,
+          );
           const updated = await tx.document.update({
             where: { id: document.id, key: document.key },
             data: {
@@ -369,6 +385,12 @@ export function documentRoutes(app: Express) {
             'Sensitive customer document permission is required.',
             403,
           );
+        requireState(
+          !(await tx.expenseAttachment.count({ where: { documentId: document.id } })),
+          'DOCUMENT_ATTACHED_TO_EXPENSE',
+          'Remove this attachment from its draft expense before deleting the file.',
+          409,
+        );
         await tx.document.delete({ where: { id: document.id } });
         await audit(tx, ctx, 'document.deleted', document.id);
         await outbox(tx, 'storage-delete', { key: document.key });

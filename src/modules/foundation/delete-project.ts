@@ -39,6 +39,9 @@ export async function deleteProject(ctx: Context, expectedPropertyCount: number)
       409,
     );
 
+    await tx.expenseAttachment.deleteMany({ where: { expense: { projectId, status: 'DRAFT' } } });
+    await tx.expense.deleteMany({ where: { projectId, status: 'DRAFT' } });
+
     // Existing booking safeguards also reject payments and workflow history.
     for (const booking of await tx.booking.findMany({ where: bookingWhere, select: { id: true } }))
       await deleteBookingInTransaction(tx, ctx, booking.id);

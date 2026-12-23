@@ -140,6 +140,8 @@ describe('light export layouts', () => {
     ).toEqual([['from', '2026-11-11']]);
     expect(exportReportTitle('inventory-report')).toBe('Inventory report');
     expect(exportReportTitle('trial-balance')).toBe('Trial balance report');
+    expect(exportReportTitle('vendor-ledger')).toBe('Supplier ledger');
+    expect(exportReportTitle('inventory-valuation-fifo')).toBe('Inventory by Purchase Cost');
 
     const workbook = reportWorkbook({
       title: 'Inventory report',
@@ -158,6 +160,23 @@ describe('light export layouts', () => {
       'RESIDENTIAL_PLOT',
       'Available',
     ]);
+  });
+
+  it('keeps purchase, demand and sale prices separate in the workbook', () => {
+    const workbook = reportWorkbook({
+      title: exportReportTitle('deal-profitability'),
+      projectName: branding.name,
+      ...metadata,
+      rows: [{ buyPrice: '1000000.01', listedPrice: '1500000.02', salePrice: '1400000.03' }],
+    });
+    const sheet = workbook.worksheets[0]!;
+    expect(sheet.getRow(7).values).toEqual([
+      undefined,
+      'Purchase price',
+      'Demand price',
+      'Sale price',
+    ]);
+    expect(sheet.getRow(8).values).toEqual([undefined, 1000000.01, 1500000.02, 1400000.03]);
   });
 
   it('keeps native Excel values, safe precision, filters, wrapping and printable headers after reopening', async () => {
