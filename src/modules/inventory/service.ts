@@ -11,7 +11,9 @@ export async function scopedUnit(tx: Tx, ctx: Context, id: string) {
 export async function requireUncommittedUnit(tx: Tx, unit: { id: string; status: UnitStatus }) {
   requireState(
     ['AVAILABLE', 'BLOCKED'].includes(unit.status) &&
-      !(await tx.booking.count({ where: { unitId: unit.id, status: { not: 'CANCELLED' } } })),
+      !(await tx.booking.count({
+        where: { unitId: unit.id, status: { not: 'CANCELLED' }, boughtBackAt: null },
+      })),
     'UNIT_ALREADY_COMMITTED',
     'This property has an active booking, transfer or possession and cannot be relisted or reversed.',
   );

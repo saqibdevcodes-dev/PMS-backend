@@ -403,6 +403,13 @@ export function portalRoutes(app: Express) {
           await tx.document.findFirst({ where: { id: id(req), projectId: ctx.projectId } }),
         );
         const allProjectCustomers = body.allProjectCustomers ?? doc.allProjectCustomers;
+        if (body.portalVisible || allProjectCustomers)
+          requireState(
+            !(await tx.expenseAttachment.count({ where: { documentId: doc.id } })),
+            'DOCUMENT_ATTACHED_TO_EXPENSE',
+            'Expense attachments are private project documents.',
+            409,
+          );
         requireState(
           !allProjectCustomers || (!doc.customerId && !doc.bookingId),
           'PRIVATE_DOCUMENT_OWNER',
