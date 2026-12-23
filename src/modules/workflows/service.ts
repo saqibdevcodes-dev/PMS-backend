@@ -1,3 +1,7 @@
+import {
+  requireRefundOutsideVouchers,
+  reservedBookingRefunds,
+} from '../finance/expense-service.js';
 import { transaction, lock, type Tx } from '../../database/client.js';
 import type { Context } from '../../common/context.js';
 import { found, requireState } from '../../common/errors.js';
@@ -276,7 +280,9 @@ export async function requestCancellation(
       'OWNERSHIP_CONFLICT',
       'Resolve transfers or possession before cancellation.',
     );
-    const collected = await clearedTotal(tx, booking.id);
+    const collected = (await clearedTotal(tx, booking.id)).minus(
+      await reservedBookingRefunds(tx, booking.id),
+    );
     requireState(
       decimal(input.deduction).lte(collected),
       'INVALID_DEDUCTION',
@@ -308,7 +314,9 @@ export async function completeCancellation(ctx: Context, id: string) {
       'CANCELLATION_CONFLICT',
       'The current booking state does not permit cancellation.',
     );
-    const collected = await clearedTotal(tx, booking.id);
+    const collected = (await clearedTotal(tx, booking.id)).minus(
+      await reservedBookingRefunds(tx, booking.id),
+    );
     requireState(
       collected.minus(current.deduction).eq(current.refundable),
       'CANCELLATION_AMOUNT_CHANGED',
@@ -439,6 +447,7 @@ export async function payRefund(
       'REFUND_ALREADY_PAID',
       'This refund is not pending.',
     );
+    await requireRefundOutsideVouchers(tx, id);
     const completed = await tx.refund.aggregate({
       where: { cancellationId: current.cancellationId, status: 'COMPLETED' },
       _sum: { amount: true },

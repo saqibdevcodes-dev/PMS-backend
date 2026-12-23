@@ -1,23 +1,18 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '../../database/client.js';
-import { decimal } from '../../common/money.js';
 import { found, requireState } from '../../common/errors.js';
+import { sumLandArea } from '../../common/land-area.js';
+import { landTotals, projectLandUse, type LandPlan } from '../foundation/land-use.js';
+import { decimal } from '../../common/money.js';
 
 export const plotTypes = ['RESIDENTIAL_PLOT', 'COMMERCIAL_PLOT', 'PLOT'] as const;
 export const isPlot = (type: string) => plotTypes.includes(type as (typeof plotTypes)[number]);
 
 type Plot = { type: string; size: Prisma.Decimal.Value; measurementUnit: string };
-type Plan = {
-  plannedPlotCount: number | null;
-  plannedPlotArea: Prisma.Decimal.Value | null;
-  plotAreaUnit: string | null;
-};
+type Plan = LandPlan & { plannedPlotCount: number | null };
+type Options = { plan?: Plan; excludeUnitId?: string; allowUnmatchedPlots?: boolean };
 
-async function calculatePlotCapacity(
-  tx: Tx,
-  projectId: string,
-  options: { plan?: Plan; excludeUnitId?: string } = {},
-) {
+async function calculatePlotCapacity(tx: Tx, projectId: string, options: Options) {
   const plan = options.plan ?? found(await tx.project.findUnique({ where: { id: projectId } }));
   const groups = await tx.unit.groupBy({
     by: ['measurementUnit'],
@@ -30,37 +25,52 @@ async function calculatePlotCapacity(
     _sum: { size: true },
   });
   const usedPlotCount = groups.reduce((count, group) => count + group._count._all, 0);
-  const unmatched = groups.filter((group) => group.measurementUnit !== plan.plotAreaUnit);
+  const totals = { unit: plan.plotAreaUnit, standard: plan.marlaSquareFeet };
+  const entries = groups.map((group) => ({
+    area: group._sum.size ?? 0,
+    unit: group.measurementUnit,
+  }));
+  const { known: usedPlotArea } = sumLandArea(entries, totals.unit, totals.standard);
+  const unmatched = groups.filter(
+    (group, index) => sumLandArea([entries[index]!], totals.unit, totals.standard).unmatched > 0,
+  );
   const unmatchedPlotCount = unmatched.reduce((count, group) => count + group._count._all, 0);
-  const usedPlotArea = groups
-    .filter((group) => group.measurementUnit === plan.plotAreaUnit)
-    .reduce((area, group) => area.plus(group._sum.size ?? 0), decimal(0));
-  const configured =
-    plan.plannedPlotCount !== null && plan.plannedPlotArea !== null && plan.plotAreaUnit !== null;
+  const { net } = landTotals(plan);
+  const scheduled = plan.plannedPlotArea === null ? null : decimal(plan.plannedPlotArea);
+  const limit = scheduled && net ? (net.lt(scheduled) ? net : scheduled) : (net ?? scheduled);
+  const remainingPlotCount =
+    plan.plannedPlotCount === null ? null : plan.plannedPlotCount - usedPlotCount;
+  const landUse = projectLandUse(
+    plan,
+    unmatchedPlotCount || !plan.plotAreaUnit ? null : usedPlotArea,
+  );
   const capacity = {
-    configured,
+    configured:
+      landUse.configured ||
+      Boolean(plan.plotAreaUnit && (plan.plannedPlotCount !== null || limit !== null)),
     plannedPlotCount: plan.plannedPlotCount,
-    plannedPlotArea:
-      plan.plannedPlotArea === null ? null : decimal(plan.plannedPlotArea).toFixed(2),
+    plannedPlotArea: scheduled?.toFixed(2) ?? null,
     plotAreaUnit: plan.plotAreaUnit,
     usedPlotCount,
-    usedPlotArea: configured && !unmatchedPlotCount ? usedPlotArea.toFixed(2) : null,
-    remainingPlotCount: configured ? plan.plannedPlotCount! - usedPlotCount : null,
+    usedPlotArea: plan.plotAreaUnit && !unmatchedPlotCount ? usedPlotArea.toFixed(2) : null,
+    remainingPlotCount,
     remainingPlotArea:
-      configured && !unmatchedPlotCount
-        ? decimal(plan.plannedPlotArea!).minus(usedPlotArea).toFixed(2)
-        : null,
+      !unmatchedPlotCount && limit !== null ? limit.minus(usedPlotArea).toFixed(2) : null,
     unmatchedPlotCount,
     unmatchedUnits: unmatched.map((group) => group.measurementUnit),
+    landUse,
+    needsReview:
+      landUse.needsReview ||
+      Boolean(
+        (remainingPlotCount !== null && remainingPlotCount < 0) ||
+        limit?.lt(usedPlotArea) ||
+        (plan.plotAreaUnit && unmatchedPlotCount),
+      ),
   };
-  return { capacity, usedPlotArea };
+  return { capacity, usedPlotArea, limit, totals };
 }
 
-export async function plotCapacity(
-  tx: Tx,
-  projectId: string,
-  options: { plan?: Plan; excludeUnitId?: string } = {},
-) {
+export async function plotCapacity(tx: Tx, projectId: string, options: Options = {}) {
   return (await calculatePlotCapacity(tx, projectId, options)).capacity;
 }
 
@@ -68,37 +78,56 @@ export async function requirePlotCapacity(
   tx: Tx,
   projectId: string,
   candidates: Plot[],
-  options: { plan?: Plan; excludeUnitId?: string; allowUnmatchedPlots?: boolean } = {},
+  options: Options = {},
 ) {
   const plots = candidates.filter((unit) => isPlot(unit.type));
   if (!options.plan && !plots.length) return;
-  const { capacity, usedPlotArea } = await calculatePlotCapacity(tx, projectId, options);
+  const { capacity, usedPlotArea, limit, totals } = await calculatePlotCapacity(
+    tx,
+    projectId,
+    options,
+  );
   if (!capacity.configured) return;
   requireState(
     options.allowUnmatchedPlots || capacity.unmatchedPlotCount === 0,
     'PLOT_AREA_UNITS_MISMATCH',
-    `${capacity.unmatchedPlotCount} existing plots use ${capacity.unmatchedUnits.join(', ')}. Edit their actual area and area unit in Properties to match ${capacity.plotAreaUnit} before adding more plots.`,
+    'Some existing plots have areas that cannot be converted. Check their measurements and the project marla standard.',
     422,
   );
   requireState(
-    plots.every((unit) => unit.measurementUnit === capacity.plotAreaUnit),
+    !capacity.landUse.configured || capacity.landUse.netPlotArea !== null,
+    'LAND_CONVERSION_REQUIRED',
+    'Review the project wastage and area units before allocating plots.',
+    422,
+  );
+  const added = sumLandArea(
+    plots.map((plot) => ({ area: plot.size, unit: plot.measurementUnit })),
+    totals.unit,
+    totals.standard,
+  );
+  requireState(
+    !added.unmatched,
     'PLOT_AREA_UNIT_REQUIRED',
-    `Plot area must use the project's area unit (${capacity.plotAreaUnit}).`,
+    'Choose an area unit that can be converted to the project unit, or set the project marla standard.',
     422,
   );
   requireState(
-    capacity.usedPlotCount + plots.length <= capacity.plannedPlotCount!,
+    capacity.plannedPlotCount === null ||
+      capacity.usedPlotCount + plots.length <= capacity.plannedPlotCount,
     'PLOT_COUNT_EXCEEDED',
-    `This project has ${capacity.remainingPlotCount} plot slots left.`,
+    'This project has ' + capacity.remainingPlotCount + ' plot slots left.',
     422,
   );
-  const addedArea = plots.reduce((area, unit) => area.plus(unit.size), decimal(0));
   requireState(
-    usedPlotArea.plus(addedArea).lte(capacity.plannedPlotArea!),
+    limit === null || usedPlotArea.plus(added.known).lte(limit),
     'PLOT_AREA_EXCEEDED',
     capacity.unmatchedPlotCount
-      ? `The plots with area recorded in ${capacity.plotAreaUnit} already exceed the planned total area.`
-      : `This project has ${capacity.remainingPlotArea} ${capacity.plotAreaUnit} left.`,
+      ? 'The measured plots already exceed the available plot area.'
+      : 'The allocation exceeds the available plot area of ' +
+          capacity.remainingPlotArea +
+          ' ' +
+          capacity.plotAreaUnit +
+          '.',
     422,
   );
 }
