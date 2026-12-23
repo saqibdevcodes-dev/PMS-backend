@@ -25,8 +25,9 @@ jobs:
           const pkg = JSON.parse(fs.readFileSync('package.json'));
           const lock = JSON.parse(fs.readFileSync('package-lock.json'));
           const back = !!pkg.overrides.mysql2;
-          if (back) pkg.overrides.mysql2 = '3.24.7';
+          if (back) pkg.overrides.mysql2 = '3.27.0';
           pkg.overrides['semver@>=7 <7.8.6'] = '7.8.6';
+          pkg.overrides.vite = '8.3.7';
           const security = back ? ['mysql2','vite','semver'] : ['vite','semver','parse5','es-toolkit'];
           for (const [key, v] of Object.entries(lock.packages)) {
             const name = key.split('/').pop();
