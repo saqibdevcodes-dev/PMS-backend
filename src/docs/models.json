@@ -670,6 +670,13 @@
           "isRequired": false
         },
         {
+          "name": "marlaSquareFeet",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "nonPlotAreas",
           "type": "Json",
           "kind": "scalar",
@@ -889,6 +896,13 @@
         {
           "name": "supplierPayments",
           "type": "SupplierPayment",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
+          "name": "paymentVouchers",
+          "type": "PaymentVoucher",
           "kind": "object",
           "isList": true,
           "isRequired": true
@@ -2149,6 +2163,13 @@
           "isRequired": false
         },
         {
+          "name": "boughtBackAt",
+          "type": "DateTime",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "createdAt",
           "type": "DateTime",
           "kind": "scalar",
@@ -2270,6 +2291,13 @@
         {
           "name": "documents",
           "type": "Document",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
+          "name": "outgoingExpenses",
+          "type": "Expense",
           "kind": "object",
           "isList": true,
           "isRequired": true
@@ -2619,6 +2647,13 @@
         {
           "name": "verifications",
           "type": "PaymentVerification",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
+          "name": "refundExpenses",
+          "type": "Expense",
           "kind": "object",
           "isList": true,
           "isRequired": true
@@ -3644,6 +3679,13 @@
           "isRequired": false
         },
         {
+          "name": "expenses",
+          "type": "Expense",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
           "name": "cancellation",
           "type": "Cancellation",
           "kind": "object",
@@ -3897,6 +3939,20 @@
           "isRequired": true
         },
         {
+          "name": "expensePayables",
+          "type": "Expense",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
+          "name": "paymentVouchers",
+          "type": "PaymentVoucher",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
           "name": "supplierPayments",
           "type": "SupplierPayment",
           "kind": "object",
@@ -3976,6 +4032,34 @@
     {
       "name": "Journal",
       "fields": [
+        {
+          "name": "paymentVoucher",
+          "type": "PaymentVoucher",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "paymentVoucherReversal",
+          "type": "PaymentVoucher",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "buybackTransfer",
+          "type": "Expense",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "buybackTransferReversal",
+          "type": "Expense",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
         {
           "name": "purchase",
           "type": "PropertyPurchase",
@@ -4887,18 +4971,46 @@
           "isRequired": false
         },
         {
+          "name": "bookingId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "cancellationRefundId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "refundPaymentId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "payableAccountId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "expenseAccountId",
           "type": "String",
           "kind": "scalar",
           "isList": false,
-          "isRequired": true
+          "isRequired": false
         },
         {
           "name": "paymentAccountId",
           "type": "String",
           "kind": "scalar",
           "isList": false,
-          "isRequired": true
+          "isRequired": false
         },
         {
           "name": "reference",
@@ -4922,7 +5034,28 @@
           "isRequired": true
         },
         {
+          "name": "kind",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "title",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "description",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "remarks",
           "type": "String",
           "kind": "scalar",
           "isList": false,
@@ -4931,6 +5064,20 @@
         {
           "name": "amount",
           "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "paidAmount",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "paymentStatus",
+          "type": "String",
           "kind": "scalar",
           "isList": false,
           "isRequired": true
@@ -4947,10 +5094,52 @@
           "type": "String",
           "kind": "scalar",
           "isList": false,
-          "isRequired": true
+          "isRequired": false
         },
         {
           "name": "transactionReference",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "paidTo",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "payeeType",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "payeeId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "payeeKey",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "payeeDetails",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "documentId",
           "type": "String",
           "kind": "scalar",
           "isList": false,
@@ -4968,12 +5157,47 @@
           "type": "String",
           "kind": "scalar",
           "isList": false,
-          "isRequired": true
+          "isRequired": false
         },
         {
           "name": "reversalId",
           "type": "String",
           "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "transferJournalId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "transferReversalId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "completedAt",
+          "type": "DateTime",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "completedBy",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "priorUnitStatus",
+          "type": "UnitStatus",
+          "kind": "enum",
           "isList": false,
           "isRequired": false
         },
@@ -5020,8 +5244,291 @@
           "isRequired": false
         },
         {
+          "name": "booking",
+          "type": "Booking",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "cancellationRefund",
+          "type": "Refund",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "refundPayment",
+          "type": "Payment",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "payableAccount",
+          "type": "Account",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "expenseAccount",
           "type": "Account",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "paymentAccount",
+          "type": "Account",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "journal",
+          "type": "Journal",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "reversal",
+          "type": "Journal",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "transferJournal",
+          "type": "Journal",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "transferReversal",
+          "type": "Journal",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "document",
+          "type": "Document",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "attachments",
+          "type": "ExpenseAttachment",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
+          "name": "allocations",
+          "type": "ExpensePaymentAllocation",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        }
+      ]
+    },
+    {
+      "name": "ExpenseAttachment",
+      "fields": [
+        {
+          "name": "expenseId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "documentId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "expense",
+          "type": "Expense",
+          "kind": "object",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "document",
+          "type": "Document",
+          "kind": "object",
+          "isList": false,
+          "isRequired": true
+        }
+      ]
+    },
+    {
+      "name": "PaymentVoucher",
+      "fields": [
+        {
+          "name": "id",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "projectId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "paymentAccountId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "reference",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "payeeKey",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "payeeType",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "payeeName",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "payeeDetails",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "paidAt",
+          "type": "DateTime",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "method",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "transactionReference",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "remarks",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "preparedBy",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "approvedBy",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "receivedBy",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "company",
+          "type": "Json",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "amount",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "status",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "journalId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "reversalId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "createdBy",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "createdAt",
+          "type": "DateTime",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "project",
+          "type": "Project",
           "kind": "object",
           "isList": false,
           "isRequired": true
@@ -5046,6 +5553,60 @@
           "kind": "object",
           "isList": false,
           "isRequired": false
+        },
+        {
+          "name": "allocations",
+          "type": "ExpensePaymentAllocation",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        }
+      ]
+    },
+    {
+      "name": "ExpensePaymentAllocation",
+      "fields": [
+        {
+          "name": "voucherId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "expenseId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "amount",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "priorPaid",
+          "type": "Decimal",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "voucher",
+          "type": "PaymentVoucher",
+          "kind": "object",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "expense",
+          "type": "Expense",
+          "kind": "object",
+          "isList": false,
+          "isRequired": true
         }
       ]
     },
@@ -5272,6 +5833,20 @@
     {
       "name": "Document",
       "fields": [
+        {
+          "name": "expenseAttachments",
+          "type": "ExpenseAttachment",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
+        {
+          "name": "expenses",
+          "type": "Expense",
+          "kind": "object",
+          "isList": true,
+          "isRequired": true
+        },
         {
           "name": "allProjectCustomers",
           "type": "Boolean",
