@@ -1,0 +1,53 @@
+name: Resolve security patches
+on:
+  push:
+    branches: [security/pms-dependency-audit-20261223]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+      - name: Resolve only the affected dependencies without executing package scripts
+        env:
+          npm_config_ignore_scripts: 'true'
+          npm_config_registry: https://registry.npmjs.org
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json'));
+          const lock = JSON.parse(fs.readFileSync('package-lock.json'));
+          const back = !!pkg.overrides.mysql2;
+          if (back) pkg.overrides.mysql2 = '3.24.7';
+          pkg.overrides['semver@>=7 <7.8.6'] = '7.8.6';
+          const security = back ? ['mysql2','vite','semver'] : ['vite','semver','parse5','es-toolkit'];
+          for (const [key, v] of Object.entries(lock.packages)) {
+            const name = key.split('/').pop();
+            if (!security.includes(name)) continue;
+            if (name === 'semver' && v.version.startsWith('5.')) continue;
+            delete lock.packages[key];
+          }
+          fs.writeFileSync('package.json', JSON.stringify(pkg,null,2)+'\n');
+          fs.writeFileSync('package-lock.json', JSON.stringify(lock,null,2)+'\n');
+          NODE
+          npm install --package-lock-only --ignore-scripts --no-fund --no-audit
+          node --input-type=commonjs <<'NODE'
+          const {execFileSync}=require('node:child_process');
+          const before=JSON.parse(execFileSync('git',['show','HEAD:package-lock.json'],{encoding:'utf8'})).packages;
+          const after=JSON.parse(require('node:fs').readFileSync('package-lock.json')).packages;
+          let count=0;
+          for(const k of new Set([...Object.keys(before),...Object.keys(after)])){
+            if(JSON.stringify(before[k])===JSON.stringify(after[k])) continue;
+            console.log('PATCH_ROW '+JSON.stringify([k,after[k]??null]));
+            count++;
+          }
+          console.log('PATCH_COUNT '+count);
+          NODE
+          npm audit --ignore-scripts
