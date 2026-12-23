@@ -1,57 +1,111 @@
+import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import { landUnit, sumLandArea } from '../../common/land-area.js';
 import { decimal } from '../../common/money.js';
 import { requireState } from '../../common/errors.js';
-import type { Prisma } from '@prisma/client';
 
-export function projectLandUse(project: {
+export type LandPlan = {
   purchasedArea: Prisma.Decimal.Value | null;
   plannedPlotArea: Prisma.Decimal.Value | null;
   plotAreaUnit: string | null;
   nonPlotAreas: unknown;
-}) {
-  const allocations = project.nonPlotAreas as { name: string; area: string }[];
-  const nonPlotArea = allocations.reduce(
-    (total, allocation) => total.plus(allocation.area),
-    decimal(0),
+  marlaSquareFeet: string | null;
+};
+
+const storedAllocations = z.array(
+  z.object({
+    name: z.string(),
+    area: z.union([z.string(), z.number()]).refine((value) => {
+      try {
+        const amount = decimal(value);
+        return amount.isFinite() && amount.gte(0);
+      } catch {
+        return false;
+      }
+    }),
+    unit: landUnit.optional(),
+  }),
+);
+
+export function landTotals(project: LandPlan) {
+  const parsed = storedAllocations.safeParse(project.nonPlotAreas);
+  const allocations = (parsed.data ?? []).map((entry) => ({
+    ...entry,
+    unit: entry.unit ?? project.plotAreaUnit,
+  }));
+  const total = project.purchasedArea === null ? null : decimal(project.purchasedArea);
+  const { known, unmatched } = sumLandArea(
+    allocations,
+    project.plotAreaUnit,
+    project.marlaSquareFeet,
   );
-  const purchased = project.purchasedArea === null ? null : decimal(project.purchasedArea);
-  const planned = decimal(project.plannedPlotArea ?? 0);
+  const wastage = parsed.success && !unmatched ? known : null;
+  const net =
+    total && wastage && landUnit.safeParse(project.plotAreaUnit).success
+      ? wastage.negated().plus(total)
+      : null;
+  return { allocations, total, wastage, net };
+}
+
+export function projectLandUse(project: LandPlan, allocatedArea?: Prisma.Decimal.Value | null) {
+  const { allocations, total, wastage, net } = landTotals(project);
+  const remaining = net && allocatedArea != null ? net.minus(allocatedArea) : null;
+  const needsReview = Boolean(
+    wastage === null ||
+    (total !== null && (!net || total.lte(0) || net.lt(0))) ||
+    (total === null && wastage?.gt(0)) ||
+    (allocatedArea === null && net !== null) ||
+    remaining?.lt(0),
+  );
   return {
-    configured: purchased !== null,
-    purchasedArea: purchased?.toFixed(2) ?? null,
-    nonPlotArea: nonPlotArea.toFixed(2),
-    netPlotArea: purchased?.minus(nonPlotArea).toFixed(2) ?? null,
-    unallocatedArea: purchased?.minus(nonPlotArea).minus(planned).toFixed(2) ?? null,
-    plannedPlotArea: project.plannedPlotArea === null ? null : planned.toFixed(2),
+    configured: total !== null,
+    needsReview,
+    purchasedArea: total?.toFixed(2) ?? null,
+    nonPlotArea: wastage?.toFixed(2) ?? null,
+    wastagePercentage: wastage && total?.gt(0) ? wastage.div(total).times(100).toFixed(2) : null,
+    netPlotArea: net?.toFixed(2) ?? null,
+    allocatedArea: allocatedArea != null ? decimal(allocatedArea).toFixed(2) : null,
+    remainingAvailableArea: remaining?.toFixed(2) ?? null,
+    unallocatedArea: net?.minus(project.plannedPlotArea ?? 0).toFixed(2) ?? null,
+    plannedPlotArea:
+      project.plannedPlotArea === null ? null : decimal(project.plannedPlotArea).toFixed(2),
     areaUnit: project.plotAreaUnit,
+    marlaSquareFeet: project.marlaSquareFeet,
     allocations,
   };
 }
 
-export function requireProjectLandUse(project: Parameters<typeof projectLandUse>[0]) {
-  const land = projectLandUse(project);
+export function requireProjectLandUse(project: LandPlan) {
+  const { total, wastage, net } = landTotals(project);
   requireState(
-    land.configured || decimal(land.nonPlotArea).isZero(),
+    total || (Array.isArray(project.nonPlotAreas) && !project.nonPlotAreas.length),
     'PURCHASED_AREA_REQUIRED',
-    'Enter the purchased land area before allocating parks, roads or other non-plot areas.',
+    'Enter the total project area before recording wastage.',
     422,
   );
-  if (!land.configured) return;
+  if (!total) return;
   requireState(
-    Boolean(project.plotAreaUnit),
+    total.gt(0),
+    'INVALID_LAND_AREA',
+    'Total project area must be greater than zero.',
+    422,
+  );
+  requireState(
+    landUnit.safeParse(project.plotAreaUnit).success,
     'LAND_AREA_UNIT_REQUIRED',
-    'Choose the project area unit before configuring purchased land.',
+    'Choose the project area unit.',
     422,
   );
   requireState(
-    decimal(land.netPlotArea!).gte(0),
+    wastage,
+    'LAND_CONVERSION_REQUIRED',
+    'Set the project square feet per marla or correct the wastage units before saving.',
+    422,
+  );
+  requireState(
+    net?.gte(0),
     'NON_PLOT_AREA_EXCEEDED',
-    'Non-plot allocations cannot exceed the purchased land area.',
-    422,
-  );
-  requireState(
-    decimal(land.unallocatedArea!).gte(0),
-    'LAND_AREA_EXCEEDED',
-    `Planned plot area plus non-plot allocations cannot exceed purchased land. At most ${land.netPlotArea} ${land.areaUnit} is available for plots.`,
+    'Total wastage cannot exceed the total project area.',
     422,
   );
 }

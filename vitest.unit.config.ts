@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: [
       'tests/saved-expenses.test.ts',
+      'tests/centralized-expenses.test.ts',
       'tests/money.test.ts',
       'tests/projects-only-migration.test.ts',
       'tests/projects-only.test.ts',

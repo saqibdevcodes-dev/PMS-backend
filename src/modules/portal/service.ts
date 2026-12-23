@@ -52,7 +52,7 @@ export async function financialPosition(
 ) {
   const installments = { booking: where, superseded: false };
   const overdue = { ...installments, dueDate: { lt: today } };
-  const [bookings, payments, scheduled, allocated, due, duePaid] = await Promise.all([
+  const [bookings, payments, scheduled, allocated, due, duePaid, refunds] = await Promise.all([
     client.booking.aggregate({ where, _sum: { total: true }, _count: true }),
     client.payment.aggregate({
       where: { booking: where, status: 'CLEARED' },
@@ -66,6 +66,10 @@ export async function financialPosition(
     client.installment.aggregate({ where: overdue, _sum: { amount: true } }),
     client.paymentAllocation.aggregate({
       where: { installment: overdue, reversedAt: null },
+      _sum: { amount: true },
+    }),
+    client.expense.aggregate({
+      where: { booking: where, status: 'POSTED', kind: 'CUSTOMER_REFUND' },
       _sum: { amount: true },
     }),
   ]);
@@ -83,7 +87,10 @@ export async function financialPosition(
       0,
       decimal(due._sum.amount ?? 0).minus(duePaid._sum.amount ?? 0),
     ).toFixed(2),
-    advanceCredit: Prisma.Decimal.max(0, paid.minus(allocation)).toFixed(2),
+    advanceCredit: Prisma.Decimal.max(
+      0,
+      paid.minus(allocation).minus(refunds._sum.amount ?? 0),
+    ).toFixed(2),
   };
 }
 export function projectDay(timezone: string) {

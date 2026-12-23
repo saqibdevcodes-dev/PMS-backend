@@ -1,3 +1,4 @@
+import { landUnit } from '../../common/land-area.js';
 import { z } from 'zod';
 import { uuid } from '../../common/http.js';
 import { money, positiveMoney } from '../../common/money.js';
@@ -19,7 +20,7 @@ export const unitFields = z
     sector: z.string().max(100).optional(),
     floor: z.string().max(100).optional(),
     size: positiveMoney,
-    measurementUnit: z.enum(['marla', 'kanal', 'sq ft', 'sq yd', 'sq m', 'acre', 'hectare']),
+    measurementUnit: landUnit,
     features: z.array(z.string().max(100)).max(30).default([]),
     price: positiveMoney,
     charges: money.default('0'),
