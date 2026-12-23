@@ -1,3 +1,7 @@
+import {
+  requireRefundOutsideVouchers,
+  reservedBookingRefunds,
+} from '../finance/expense-service.js';
 import type { Express } from 'express';
 import { z } from 'zod';
 import { WorkflowStatus } from '@prisma/client';
@@ -189,7 +193,9 @@ export function workflowRoutes(app: Express) {
           'CANCELLATION_CLOSED',
           'Only pending cancellation amounts can be recalculated.',
         );
-        const collected = await clearedTotal(tx, current.bookingId);
+        const collected = (await clearedTotal(tx, current.bookingId)).minus(
+          await reservedBookingRefunds(tx, current.bookingId),
+        );
         requireState(
           decimal(b.deduction).lte(collected),
           'INVALID_DEDUCTION',
@@ -297,6 +303,7 @@ export function workflowRoutes(app: Express) {
           'REFUND_ALREADY_PAID',
           'Only pending refunds can be withdrawn.',
         );
+        await requireRefundOutsideVouchers(tx, refund.id);
         await tx.refund.update({ where: { id: refund.id }, data: { status: 'REJECTED' } });
         await tx.approval.updateMany({
           where: {

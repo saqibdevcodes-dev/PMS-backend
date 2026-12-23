@@ -13,7 +13,7 @@ export const exportPalette = {
 };
 
 const monetaryKeys =
-  /^(amount|price|basePrice|buyPrice|salePrice|sellingPrice|listedPrice|listPrice|askingPrice|taxes|legalFees|brokerage|otherCosts|charges|discount|deduction|refundable|refundAmount|debit|credit|balance|paid|outstanding|overdue|collected|unallocated|advanceCredit|downPayment|commission|promiseAmount|netIncome|netProfit|revenue|expense|assets|liabilities|equity|netSales|verifiedCollections|total|totalCost|totalBuyPrice|totalExpenses|totalInvestedCost|totalSalesRevenue|totalRealizedProfit|totalNetProfit)$/i;
+  /^(amount|price|basePrice|buyPrice|salePrice|sellingPrice|listedPrice|listPrice|askingPrice|taxes|legalFees|brokerage|otherCosts|charges|discount|deduction|refundable|refundAmount|debit|credit|balance|paid|priorPaid|outstanding|overdue|collected|unallocated|advanceCredit|downPayment|commission|promiseAmount|netIncome|netProfit|revenue|expense|assets|liabilities|equity|netSales|verifiedCollections|total|totalCost|totalBuyPrice|totalExpenses|totalInvestedCost|totalSalesRevenue|totalRealizedProfit|totalNetProfit)$/i;
 
 export type ExportColumn = {
   key: string;
@@ -46,7 +46,36 @@ export function exportFilterEntries(filters: Record<string, unknown> = {}) {
   );
 }
 
+const exportLabels: Record<string, string> = {
+  acquisitionCost: 'Total purchase cost',
+  acquisitionDate: 'Purchase date',
+  valuationBasis: 'Cost basis',
+  askingPrice: 'Demand price',
+  listPrice: 'Demand price',
+  listedPrice: 'Demand price',
+  buyPrice: 'Purchase price',
+  salePrice: 'Sale price',
+  brokerName: 'Property dealer',
+  brokerage: 'Dealer commission',
+  brokerageFee: 'Dealer commission',
+  sellingBrokerage: 'Sales dealer commission',
+  downPayment: 'Advance payment',
+  fifoSequence: 'Purchase sequence',
+  operatingExpenses: 'Running expenses',
+  outstanding: 'Remaining balance',
+  priorPaid: 'Previously paid',
+  paymentStatus: 'Payment status',
+  paidTo: 'Payee',
+  ownershipTransferredOn: 'Ownership transfer date',
+  supplierOutstanding: 'Amount owed to supplier',
+  unallocated: 'Unadjusted payment',
+  vendor: 'Supplier',
+  vendorName: 'Supplier name',
+  verifiedCollections: 'Verified payments',
+};
+
 export function exportLabel(value: string) {
+  if (Object.hasOwn(exportLabels, value)) return exportLabels[value]!;
   return value
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/[-_]/g, ' ')
@@ -54,7 +83,38 @@ export function exportLabel(value: string) {
     .replace(/^./, (s) => s.toUpperCase());
 }
 
+const reportTitles: Record<string, string> = {
+  'sales-payment-report': 'Sales and Payments',
+  'product-sales-report': 'Sales by Property Type',
+  'sales-by-clients-top-5': 'Top 5 Customers by Sales',
+  'sales-by-products-top-5': 'Top 5 Property Types by Sales',
+  'sale-order-report': 'Draft Bookings',
+  'sales-return-report': 'Booking Cancellations',
+  'purchase-order-report': 'Draft Purchases',
+  'purchase-return-report': 'Voided Purchases',
+  'invoice-aging-sales': 'Sales Receivables Ageing',
+  'product-purchase-report': 'Purchases by Property Type',
+  'invoice-aging-purchase': 'Supplier Balances by Purchase Age',
+  'pnl-cogs-periodic': 'Periodic P&L by Cost of Sales',
+  'pnl-stock-change-periodic': 'Periodic P&L by Stock Change',
+  'pnl-cogs': 'P&L by Cost of Sales',
+  'pnl-opening-closing-stock': 'P&L by Opening and Closing Stock',
+  'productwise-profit-loss': 'Profit and Loss by Property Type',
+  'invoicewise-profit-loss': 'Profit and Loss by Booking',
+  'clientwise-profit-loss': 'Profit and Loss by Customer',
+  'inventory-valuation-fifo': 'Inventory by Purchase Cost',
+  collections: 'Payments received',
+  outstanding: 'Pending receivables',
+  ageing: 'Receivables by due date',
+  defaulters: 'Customers with overdue payments',
+  'vendor-ledger': 'Supplier ledger',
+  'income-statement': 'Profit and Loss',
+  'customer-statement': 'Customer account statement',
+  'deal-profitability': 'Property deal profit',
+};
+
 export function exportReportTitle(kind: string) {
+  if (Object.hasOwn(reportTitles, kind)) return reportTitles[kind]!;
   const label = exportLabel(kind);
   return /\breport$/i.test(label) ? label : `${label} report`;
 }
@@ -160,6 +220,10 @@ export function exportValue(value: unknown, column: ExportColumn, timezone = 'As
     return date.isValid ? date.toFormat('dd MMM yyyy') : String(value);
   }
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (column.key === 'label' && value === 'Down payment') return 'Advance payment';
+  if (column.key === 'treatment' && value === 'OPERATING') return 'Running expense';
+  if (column.key === 'treatment' && value === 'CAPITALIZED') return 'Capitalized expense';
+  if (column.key === 'type' && value === 'CONTRIBUTION') return 'Capital investment';
   if (column.key === 'status' || column.key === 'dealStatus')
     return exportLabel(String(value).toLowerCase());
   return String(value);

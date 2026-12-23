@@ -159,6 +159,11 @@ export function buildOpenApi() {
         },
       },
     };
+    if (route.path.endsWith('/payment-vouchers/:id/pdf'))
+      responses['200'] = {
+        description: 'Issued voucher PDF',
+        content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } },
+      };
     if (route.path === '/metrics')
       responses['200'] = {
         description: 'Prometheus metrics',
