@@ -1,5 +1,6 @@
 name: Security guard
 on:
+  workflow_call:
   push:
   pull_request:
 permissions:
