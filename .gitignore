@@ -1,7 +1,5 @@
 node_modules/
 dist/
-.env
-.env.*
 !.env.example
 coverage/
 .runtime/
@@ -15,8 +13,6 @@ temp_interactive_push.bat
 config.bat
 
 # Security baseline: never publish local credentials, dependencies, generated output or malware evidence.
-.env
-.env.*
 !.env.example
 !.env.*.example
 !.env.sample
