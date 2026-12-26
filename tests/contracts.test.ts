@@ -96,7 +96,13 @@ describe('generated API contract', () => {
         // Form permissions depend on the selected letter kind and are checked in the handler.
         '/projects/:projectId/letters',
       ].includes(route.path);
-      expect(Boolean(route.permission) || operationPermission, route.path).toBe(true);
+      const handlerPermission =
+        (route.method === 'get' && route.path === '/projects/:projectId/search') ||
+        (route.method === 'patch' && route.path === '/projects/:projectId/letters/:id');
+      expect(
+        Boolean(route.permission) || operationPermission || handlerPermission,
+        route.path,
+      ).toBe(true);
     }
   });
 

@@ -229,7 +229,7 @@ describe('light export layouts', () => {
       statement,
     });
     expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual([
-      'Account statement',
+      'Customer Ledger',
       'Payment history',
     ]);
     expect(workbook.worksheets[0]!.getCell('B13').value).toBe(4500000);

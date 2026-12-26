@@ -169,8 +169,8 @@ export async function customerStatementReport(
     to: q.to,
     metrics: [
       { label: 'Contract value', amount: position.total },
-      { label: 'Verified payments', amount: position.paid },
-      { label: 'Remaining balance', amount: position.outstanding, emphasis: true },
+      { label: 'Payments Received', amount: position.paid },
+      { label: 'Outstanding Balance', amount: position.outstanding, emphasis: true },
       ...(outgoing.length
         ? [
             {

@@ -178,7 +178,7 @@ export function reportWorkbook(input: WorkbookInput) {
       { key: 'amount', label: `Amount (${input.currency})`, type: 'money', width: 26 },
       { key: 'words', label: 'Notes', type: 'text', width: 44 },
     ];
-    const overview = sheet('Account statement', overviewColumns);
+    const overview = sheet('Customer Ledger', overviewColumns);
     overview.getCell('A7').value = statement.customer.name;
     overview.getCell('A8').value = statement.customer.reference;
     overview.getCell('A9').value = [statement.customer.email, statement.customer.phone]

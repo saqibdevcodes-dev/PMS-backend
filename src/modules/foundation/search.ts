@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { endpoint } from '../../common/http.js';
 import type { Context } from '../../common/context.js';
 import { db } from '../../database/client.js';
+import { letterSearchQuery } from '../documents/letter-records.js';
 
 const suggestion = z.object({
-  kind: z.enum(['customers', 'inventory', 'bookings']),
+  kind: z.enum(['customers', 'inventory', 'bookings', 'letters']),
   id: z.uuid(),
   title: z.string(),
   detail: z.string(),
@@ -30,12 +31,18 @@ export async function searchProject(ctx: Context, query: string) {
   const groups: Prisma.Sql[] = [];
 
   const phonePrefix = sql`pms_search_phone(${term}) || '%'`;
-  const phoneMatches = phone ? sql`OR pms_search_phone(c.phone) LIKE ${phonePrefix}
-    OR pms_search_phone(c."secondaryPhone") LIKE ${phonePrefix}` : Prisma.empty;
+  const phoneMatches = phone
+    ? sql`OR pms_search_phone(c.phone) LIKE ${phonePrefix}
+    OR pms_search_phone(c."secondaryPhone") LIKE ${phonePrefix}`
+    : Prisma.empty;
   const customerHits = sql`
     SELECT c.id, c.name, c.reference,
-      ${phone ? sql`CASE WHEN pms_search_phone(c."secondaryPhone") LIKE ${phonePrefix}
-        THEN c."secondaryPhone" ELSE c.phone END` : sql`c.phone`} AS phone,
+      ${
+        phone
+          ? sql`CASE WHEN pms_search_phone(c."secondaryPhone") LIKE ${phonePrefix}
+        THEN c."secondaryPhone" ELSE c.phone END`
+          : sql`c.phone`
+      } AS phone,
       CASE WHEN lower(c.reference) = ${term} OR lower(c.name) = ${term}
         OR lower(c.email) = ${term}
         ${phone ? sql`OR pms_search_phone(${term}) IN (pms_search_phone(c.phone), pms_search_phone(c."secondaryPhone"))` : Prisma.empty}
@@ -47,8 +54,9 @@ export async function searchProject(ctx: Context, query: string) {
 
   const location = sql`lower(u.number || ' ' || coalesce(u.block, '') || ' ' || coalesce(u.phase, '')
     || ' ' || coalesce(u.sector, '') || ' ' || coalesce(u.tower, ''))`;
-  const locationTokens = term.split(' ').map(word =>
-    sql`${location} LIKE ${'%' + word.replace(/[\\%_]/g, '\\$&') + '%'}`);
+  const locationTokens = term
+    .split(' ')
+    .map((word) => sql`${location} LIKE ${'%' + word.replace(/[\\%_]/g, '\\$&') + '%'}`);
   const unitHits = sql`
     SELECT u.id, u.number, u.block, u.phase, u.status,
       CASE WHEN lower(u.number) = ${term} THEN 0 WHEN lower(u.number) LIKE ${prefix} THEN 1 ELSE 2 END AS rank
@@ -56,12 +64,15 @@ export async function searchProject(ctx: Context, query: string) {
       AND (lower(u.number) = ${term} ${!single ? sql`OR lower(u.number) LIKE ${prefix}` : Prisma.empty}
         ${term.length >= 3 ? sql`OR (${Prisma.join(locationTokens, ' AND ')})` : Prisma.empty})`;
 
-  if (customers) groups.push(sql`(SELECT 'customers' AS kind, id, name AS title,
+  if (customers)
+    groups.push(sql`(SELECT 'customers' AS kind, id, name AS title,
     concat_ws(' · ', phone, reference) AS detail, rank FROM customer_hits ORDER BY rank, name, id LIMIT 5)`);
-  if (properties) groups.push(sql`(SELECT 'inventory' AS kind, id, number AS title,
+  if (properties)
+    groups.push(sql`(SELECT 'inventory' AS kind, id, number AS title,
     concat_ws(' · ', nullif(block,''), nullif(phase,''), status) AS detail, rank
     FROM unit_hits ORDER BY rank, number, id LIMIT 5)`);
-  if (bookings) groups.push(sql`(SELECT 'bookings' AS kind, b.id, b.reference AS title,
+  if (bookings)
+    groups.push(sql`(SELECT 'bookings' AS kind, b.id, b.reference AS title,
     concat_ws(' · ', c.name, u.number, b."invoiceNumber") AS detail, min(hit.rank) AS rank
     FROM (
       SELECT id, CASE WHEN lower(reference) = ${term} OR lower("invoiceNumber") = ${term} THEN 0 ELSE 1 END AS rank
@@ -75,16 +86,29 @@ export async function searchProject(ctx: Context, query: string) {
     JOIN "Unit" u ON u.id = b."unitId" AND u."projectId" = ${project}
     JOIN "Customer" c ON c.id = b."customerId" AND c."projectId" = ${project}
     GROUP BY b.id, c.name, u.number ORDER BY rank, b.reference, b.id LIMIT 5)`);
+  if (can('documents.manage'))
+    groups.push(sql`(SELECT 'letters' AS kind, id, reference AS title,
+    kind AS detail, CASE WHEN lower(reference) = ${term} THEN 0 ELSE 1 END AS rank
+    FROM "LetterRecord" WHERE "projectId" = ${project} AND "deletedAt" IS NULL
+      AND "searchTokens" @> ARRAY[${Prisma.join(letterSearchQuery(term).map((token) => sql`${token}`))}]::text[]
+    ORDER BY rank, reference, id LIMIT 5)`);
   if (!groups.length) return [];
   return db.$queryRaw<z.infer<typeof suggestion>[]>(sql`
     WITH customer_hits AS (${customerHits}), unit_hits AS (${unitHits})
-    ${Prisma.join(groups, ' UNION ALL ')} ORDER BY rank, title, id`);
+    SELECT * FROM (${Prisma.join(groups, ' UNION ALL ')}) AS suggestions
+    ORDER BY rank, title, id`);
 }
 
 export function searchRoutes(app: Express) {
-  endpoint(app, 'get', '/projects/:projectId/search', {
-    summary: 'Search permitted customers, properties and bookings',
-    query: z.object({ q: z.string().trim().min(1).max(120) }).strict(),
-    response: z.array(suggestion),
-  }, async (ctx, _body, { q }) => searchProject(ctx, q));
+  endpoint(
+    app,
+    'get',
+    '/projects/:projectId/search',
+    {
+      summary: 'Search permitted customers, properties, bookings and letters',
+      query: z.object({ q: z.string().trim().min(1).max(120) }).strict(),
+      response: z.array(suggestion),
+    },
+    async (ctx, _body, { q }) => searchProject(ctx, q),
+  );
 }

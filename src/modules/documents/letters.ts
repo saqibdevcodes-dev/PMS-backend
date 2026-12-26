@@ -2,11 +2,12 @@ import { DateTime } from 'luxon';
 import type { Express } from 'express';
 import { z } from 'zod';
 import { db, transaction, type Tx } from '../../database/client.js';
-import { endpoint, uuid, paged, pagination, paginationQuery } from '../../common/http.js';
+import { endpoint, uuid, paged, pagination, paginationQuery, id } from '../../common/http.js';
+import { letterContent, letterSearchTokens, letterSearchQuery } from './letter-records.js';
 import { found, requireState } from '../../common/errors.js';
 import { sum, decimal } from '../../common/money.js';
 import { audit, reference, json, outbox } from '../../common/operations.js';
-import { hash, canonical, encrypt, decrypt } from '../../common/security.js';
+import { hash, canonical, encrypt } from '../../common/security.js';
 import { installmentAmounts, projectDay } from '../portal/service.js';
 import type { Context } from '../../common/context.js';
 
@@ -42,6 +43,12 @@ const request = z
   })
   .strict();
 const response = z.record(z.string(), z.unknown());
+const formFields = z
+  .object({
+    values: z.record(z.string().max(100), z.string().max(5000)),
+    hasAttorney: z.boolean().optional(),
+  })
+  .strict();
 const brand = { name: true, logoId: true, printProjectName: true, printLogo: true } as const;
 async function prepare(tx: Tx, ctx: Context, input: z.infer<typeof request>) {
   requireState(
@@ -145,7 +152,7 @@ async function prepare(tx: Tx, ctx: Context, input: z.infer<typeof request>) {
     422,
   );
   const prior = await tx.letterRecord.findMany({
-    where: { projectId: ctx.projectId, bookingId, kind: { in: [...kinds] } },
+    where: { projectId: ctx.projectId, bookingId, deletedAt: null, kind: { in: [...kinds] } },
     select: { kind: true, reference: true, createdAt: true },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
@@ -325,17 +332,20 @@ export function letterRoutes(app: Express) {
           where: { id: ctx.projectId },
           select: brand,
         });
+        const ref = await reference(tx, 'LTR');
+        const content = { ...b, project };
         const saved = await tx.letterRecord.create({
           data: {
             projectId: ctx.projectId,
             createdBy: ctx.actor.id,
             kind: b.kind,
-            reference: await reference(tx, 'LTR'),
-            content: json({ sealedForm: encrypt(JSON.stringify({ ...b, project })) }),
+            reference: ref,
+            content: json({ sealedForm: encrypt(JSON.stringify(content)) }),
+            searchTokens: letterSearchTokens(ref, b.kind, content),
           },
         });
         await audit(tx, ctx, 'letter.saved', saved.id);
-        return { reference: saved.reference };
+        return { id: saved.id, reference: saved.reference, revision: saved.revision };
       }),
   );
   endpoint(
@@ -346,10 +356,18 @@ export function letterRoutes(app: Express) {
       permission: 'documents.manage',
       summary: 'Review saved letters and notices',
       response,
-      query: paginationQuery,
+      query: paginationQuery.extend({
+        search: z.string().trim().max(200).default(''),
+        kind: z.string().max(40).optional(),
+      }),
     },
     async (ctx, _b, q) => {
-      const where = { projectId: ctx.projectId };
+      const where = {
+        projectId: ctx.projectId,
+        deletedAt: null,
+        ...(q.kind ? { kind: q.kind } : {}),
+        ...(q.search ? { searchTokens: { hasEvery: letterSearchQuery(q.search) } } : {}),
+      };
       const [items, total] = await Promise.all([
         db.letterRecord.findMany({
           where,
@@ -360,15 +378,149 @@ export function letterRoutes(app: Express) {
       ]);
       return paged(
         items.map((item) => {
-          const data = item.content as { sealedForm?: string };
-          return data.sealedForm
-            ? { ...item, content: JSON.parse(decrypt(data.sealedForm)) }
-            : item;
+          const { searchTokens: _tokens, ...record } = item;
+          return { ...record, content: letterContent(item.content) };
         }),
         total,
         q,
       );
     },
+  );
+  endpoint(
+    app,
+    'get',
+    root + '/letters/:id',
+    {
+      permission: 'documents.manage',
+      summary: 'View a saved letter',
+      response,
+    },
+    async (ctx, _b, _q, req) => {
+      const item = found(
+        await db.letterRecord.findFirst({
+          where: { id: id(req), projectId: ctx.projectId, deletedAt: null },
+        }),
+      );
+      const { searchTokens: _tokens, ...record } = item;
+      return { ...record, content: letterContent(item.content) };
+    },
+  );
+  endpoint(
+    app,
+    'patch',
+    root + '/letters/:id',
+    {
+      summary: 'Update a saved letter without changing booking records',
+      response,
+      body: z
+        .object({
+          revision: z.number().int().positive(),
+          form: formFields.optional(),
+          text: z
+            .object({
+              subject: z.string().trim().min(1).max(300).optional(),
+              message: z.string().trim().min(1).max(5000).optional(),
+              note: z.string().trim().max(1500).optional(),
+              title: z.string().trim().min(1).max(300).optional(),
+              body: z.string().trim().min(1).max(20000).optional(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict()
+        .refine(
+          (b) => Boolean(b.form) !== Boolean(b.text),
+          'Provide either form fields or letter text.',
+        ),
+    },
+    async (ctx, b, _q, req) =>
+      transaction(async (tx) => {
+        const item = found(
+          await tx.letterRecord.findFirst({
+            where: { id: id(req), projectId: ctx.projectId, deletedAt: null },
+          }),
+        );
+        requireState(
+          item.revision === b.revision,
+          'LETTER_CHANGED',
+          'This letter has changed. Reopen it before saving.',
+          409,
+        );
+        const content = letterContent(item.content);
+        const isForm = ['Allotment', 'Possession', 'Transfer'].includes(item.kind);
+        const formAccess =
+          item.kind === 'Transfer' ? ['transfers.request', 'transfers.approve'] : ['bookings.read'];
+        requireState(
+          ctx.actor.permissions.has('documents.manage') ||
+            (isForm &&
+              item.createdBy === ctx.actor.id &&
+              formAccess.some((p) => ctx.actor.permissions.has(p))),
+          'FORBIDDEN',
+          'Letter management access required.',
+          403,
+        );
+        requireState(
+          isForm === Boolean(b.form),
+          'LETTER_FIELDS',
+          'Use the correct editor for this letter.',
+          422,
+        );
+        const allowed =
+          item.kind === 'Template' ? ['title', 'body'] : ['subject', 'message', 'note'];
+        requireState(
+          !b.text || Object.keys(b.text).every((key) => allowed.includes(key)),
+          'LETTER_FIELDS',
+          'Unsupported letter fields.',
+          422,
+        );
+        const updated = { ...content, ...(b.form ?? b.text) };
+        const saved = await tx.letterRecord.update({
+          where: { id: item.id },
+          data: {
+            content: json(isForm ? { sealedForm: encrypt(JSON.stringify(updated)) } : updated),
+            searchTokens: letterSearchTokens(item.reference, item.kind, updated),
+            revision: { increment: 1 },
+          },
+        });
+        await audit(tx, ctx, 'letter.updated', item.id, { revision: saved.revision });
+        return {
+          id: saved.id,
+          reference: saved.reference,
+          revision: saved.revision,
+          content: updated,
+        };
+      }),
+  );
+  endpoint(
+    app,
+    'delete',
+    root + '/letters/:id',
+    {
+      permission: 'documents.manage',
+      summary: 'Remove a letter from history while preserving its audit record',
+      response,
+      body: z.object({ revision: z.number().int().positive() }).strict(),
+    },
+    async (ctx, b, _q, req) =>
+      transaction(async (tx) => {
+        const item = found(
+          await tx.letterRecord.findFirst({
+            where: { id: id(req), projectId: ctx.projectId, deletedAt: null },
+          }),
+        );
+        requireState(
+          item.revision === b.revision,
+          'LETTER_CHANGED',
+          'This letter has changed. Refresh before deleting.',
+          409,
+        );
+        await tx.letterRecord.update({
+          where: { id: item.id },
+          data: { deletedAt: new Date(), revision: { increment: 1 } },
+        });
+        await audit(tx, ctx, 'letter.deleted', item.id, { reference: item.reference });
+        return { id: item.id };
+      }),
   );
   endpoint(
     app,
@@ -426,6 +578,7 @@ export function letterRoutes(app: Express) {
             kind: b.kind,
             reference: ref,
             content: json({ ...content, channel }),
+            searchTokens: letterSearchTokens(ref, b.kind, content),
           },
         });
         const text = 'Ref ' + ref + '\n' + content.text;

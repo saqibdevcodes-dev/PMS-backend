@@ -1334,7 +1334,9 @@ export function foundationRoutes(app: Express) {
         await lock(tx, 'Project', ctx.projectId);
         await requirePlotCapacity(tx, ctx.projectId, [b]);
         const gallery = await requireUnitImages(tx, ctx, b);
-        const unit = await tx.unit.create({ data: { ...b, ...gallery, projectId: ctx.projectId } });
+        const unit = await tx.unit.create({
+          data: { ...b, ...gallery, projectId: ctx.projectId, status: 'AVAILABLE' },
+        });
         await unitState(tx, ctx, unit.id, 'AVAILABLE', 'Inventory created');
         return unit;
       }),
@@ -1375,7 +1377,7 @@ export function foundationRoutes(app: Express) {
         for (const u of b.units) {
           const gallery = await requireUnitImages(tx, ctx, u);
           const unit = await tx.unit.create({
-            data: { ...u, ...gallery, projectId: ctx.projectId },
+            data: { ...u, ...gallery, projectId: ctx.projectId, status: 'AVAILABLE' },
           });
           await unitState(tx, ctx, unit.id, 'AVAILABLE', 'Bulk import');
         }

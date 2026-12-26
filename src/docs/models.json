@@ -1058,6 +1058,34 @@
           "kind": "scalar",
           "isList": false,
           "isRequired": true
+        },
+        {
+          "name": "updatedAt",
+          "type": "DateTime",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "revision",
+          "type": "Int",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "deletedAt",
+          "type": "DateTime",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "searchTokens",
+          "type": "String",
+          "kind": "scalar",
+          "isList": true,
+          "isRequired": true
         }
       ]
     },

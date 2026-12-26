@@ -49,8 +49,10 @@ import { AppError } from '../src/common/errors.js';
 import { permissions } from '../src/common/permissions.js';
 import { imageRoutes } from '../src/modules/images/routes.js';
 import { foundationRoutes } from '../src/modules/foundation/routes.js';
+import { searchRoutes } from '../src/modules/foundation/search.js';
 import { crmRoutes } from '../src/modules/crm/routes.js';
 import { documentRoutes } from '../src/modules/documents/routes.js';
+import { letterRoutes } from '../src/modules/documents/letters.js';
 import { decimal, sum } from '../src/common/money.js';
 import { createPayment } from '../src/modules/sales/service.js';
 import { salesRoutes } from '../src/modules/sales/routes.js';
@@ -77,8 +79,10 @@ app.use(express.json(), (_req, res, next) => {
 });
 imageRoutes(app);
 foundationRoutes(app);
+searchRoutes(app);
 crmRoutes(app);
 documentRoutes(app);
+letterRoutes(app);
 salesRoutes(app);
 workflowRoutes(app);
 financeRoutes(app);
@@ -216,6 +220,74 @@ beforeAll(async () => {
   ).id;
 }, 60000);
 afterAll(closeEmbedded);
+
+describe('saved letter management', () => {
+  it('searches encrypted forms, updates one record, rejects stale edits and hides deleted letters', async () => {
+    const root = `/projects/${projectId}/letters`;
+    const created = await post(root).send({
+      kind: 'Allotment',
+      values: { customerName: 'Ayesha Lettertest', phone: '0300-555-8123', property: 'Plot Z-921' },
+    });
+    expect(created.status, created.text).toBe(200);
+    const saved = created.body.data;
+    const path = `${root}/${saved.id}`;
+    expect(
+      (await get(root + '?search=Ayesha%20Lettertest')).body.data.items.map(
+        (r: { id: string }) => r.id,
+      ),
+    ).toContain(saved.id);
+    expect(
+      (await get(root + '?search=03005558123')).body.data.items.map((r: { id: string }) => r.id),
+    ).toContain(saved.id);
+    expect((await get(root + '?kind=Transfer&search=Lettertest')).body.data.items).toEqual([]);
+    expect((await get(path, 'none')).status).toBe(403);
+    expect((await get(`/projects/${otherProject}/letters/${saved.id}`, 'other')).status).toBe(404);
+    const updated = await request(app)
+      .patch('/api/v1' + path)
+      .set('Authorization', 'Bearer staff')
+      .send({
+        revision: 1,
+        form: { values: { customerName: 'Bilal Lettertest', phone: '0300-555-8123' } },
+      });
+    expect(updated.status, updated.text).toBe(200);
+    expect(updated.body.data).toMatchObject({ reference: saved.reference, revision: 2 });
+    expect(await db.letterRecord.count({ where: { id: saved.id } })).toBe(1);
+    const persisted = await db.letterRecord.findUniqueOrThrow({ where: { id: saved.id } });
+    expect(JSON.stringify(persisted.content)).not.toContain('Bilal');
+    expect((await get(root + '?search=Ayesha%20Lettertest')).body.data.items).toEqual([]);
+    expect((await get(root + '?search=Bilal%20Lettertest')).body.data.items[0].id).toBe(saved.id);
+    const search = await get(`/projects/${projectId}/search?q=Bilal%20Lettertest`);
+    expect(search.status, search.text).toBe(200);
+    expect(search.body.data).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: saved.id, kind: 'letters' })]),
+    );
+    expect((await get(root + '?search=%3F%3F%3F')).body.data.items).toEqual([]);
+    expect(
+      (
+        await request(app)
+          .patch('/api/v1' + path)
+          .set('Authorization', 'Bearer staff')
+          .send({ revision: 1, form: { values: {} } })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await request(app)
+          .delete('/api/v1' + path)
+          .set('Authorization', 'Bearer staff')
+          .send({ revision: 2 })
+      ).status,
+    ).toBe(200);
+    expect((await get(path)).status).toBe(404);
+    expect((await get(root + '?search=Lettertest')).body.data.items).toEqual([]);
+    expect(
+      (await db.letterRecord.findUniqueOrThrow({ where: { id: saved.id } })).deletedAt,
+    ).not.toBeNull();
+    expect(
+      await db.auditLog.count({ where: { entityId: saved.id, action: 'letter.deleted' } }),
+    ).toBe(1);
+  });
+});
 
 describe('project plot capacity', () => {
   it('saves a plan with mixed legacy units and allows plots to be corrected one at a time', async () => {
@@ -1810,6 +1882,18 @@ describe('simplified project and payment workflows', () => {
     });
     expect(unit.size.toFixed(2)).toBe('5.00');
     expect(unit.price.toFixed(2)).toBe('650000.00');
+    const direct = await post(base + '/units').send({ ...input.unit, number: number + '-DIRECT' });
+    expect(direct.status, direct.text).toBe(201);
+    expect(direct.body.data.status).toBe('AVAILABLE');
+    const available = await get(base + '/units?status=AVAILABLE');
+    expect(available.body.data.items.map((item: { id: string }) => item.id)).toEqual(
+      expect.arrayContaining([unit.id, direct.body.data.id]),
+    );
+    const deals = await get(base + '/deal-profitability');
+    expect(deals.status, deals.text).toBe(200);
+    expect(
+      deals.body.data.deals.find((deal: { id: string }) => deal.id === created.body.data.id),
+    ).toMatchObject({ status: 'DRAFT', dealStatus: 'AVAILABLE', unit: { status: 'AVAILABLE' } });
     const duplicate = await post(base + '/property-purchases').send(input);
     expect(duplicate.status).toBe(422);
     expect(await db.unit.count({ where: { projectId: project.body.data.id, number } })).toBe(1);

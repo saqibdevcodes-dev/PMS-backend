@@ -259,9 +259,15 @@ model LetterRecord {
   content   Json
   createdBy String   @db.Uuid
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  revision Int @default(1)
+  deletedAt DateTime?
+  searchTokens String[] @default([])
 
   @@index([projectId, createdAt])
   @@index([bookingId])
+  @@index([searchTokens], type: Gin)
+  @@index([projectId, deletedAt, kind, createdAt])
 }
 
 model ProjectSetting {

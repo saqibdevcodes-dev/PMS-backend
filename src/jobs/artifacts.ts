@@ -1,4 +1,5 @@
 import { reference } from '../common/operations.js';
+import { letterSearchTokens } from '../modules/documents/letter-records.js';
 import { z } from 'zod';
 import { db, transaction, lock } from '../database/client.js';
 import { financialReports, report, reportQuery } from '../modules/reports/service.js';
@@ -152,17 +153,20 @@ export async function generateArtifact(jobId: string) {
         (await tx.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })).status === 'COMPLETED'
       )
         return;
-      if (letter)
+      if (letter) {
+        const ref = await reference(tx, 'LTR');
         await tx.letterRecord.create({
           data: {
             kind: 'Template',
             projectId: job.projectId,
             bookingId: letter.bookingId,
             createdBy: job.createdBy,
-            reference: await reference(tx, 'LTR'),
+            reference: ref,
             content: { ...letter, jobId: job.id },
+            searchTokens: letterSearchTokens(ref, 'Template', letter),
           },
         });
+      }
       await tx.backgroundJob.update({
         where: { id: job.id },
         data: { status: 'COMPLETED', resultKey: key },

@@ -23,7 +23,7 @@ export function statementPdf(
       margin: 42,
       bufferPages: true,
       info: {
-        Title: 'Customer account statement',
+        Title: 'Customer Ledger',
         Author: branding?.name ?? statement.project.name,
         Subject: statement.customer.reference,
       },
@@ -103,7 +103,7 @@ export function statementPdf(
         'right',
       );
       y += 68;
-      text('Account statement', left, y, width, 26, true);
+      text('Customer Ledger', left, y, width, 26, true);
       y += 38;
       y = text(statement.project.name, left, y, width, 11, false, muted) + 18;
       const customerLines = [
@@ -285,7 +285,7 @@ export function statementPdf(
           .fontSize(7)
           .fillColor(muted)
           .text(
-            `${branding?.name ?? statement.project.name} | Account statement`,
+            `${branding?.name ?? statement.project.name} | Customer Ledger`,
             left,
             doc.page.height - 33,
             {

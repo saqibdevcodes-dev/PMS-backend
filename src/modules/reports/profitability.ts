@@ -23,6 +23,7 @@ export function dealPosition(
 
 export function dealStage(purchaseStatus: string, unitStatus?: string, bookingStatus?: string) {
   if (bookingStatus) return bookingStatus === 'CONFIRMED' ? 'SOLD' : 'BOOKED';
+  if (unitStatus === 'AVAILABLE') return 'AVAILABLE';
   if (purchaseStatus !== 'POSTED') return 'DRAFT';
   return unitStatus === 'AVAILABLE' ? 'AVAILABLE' : 'UNLISTED';
 }
