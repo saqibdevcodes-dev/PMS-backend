@@ -1,0 +1,53 @@
+name: Security guard
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  static-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+      - name: Check known malware entry points without installing dependencies
+        run: node scripts/security-check.mjs
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - name: Audit locked dependencies without installing packages
+        id: audit
+        continue-on-error: true
+        run: npm audit --ignore-scripts --json > dependency-audit.json
+      - name: Report vulnerability details
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const audit = JSON.parse(readFileSync('dependency-audit.json', 'utf8'));
+          console.log(JSON.stringify(audit.metadata ?? audit.error ?? {}, null, 2));
+          for (const [name, v] of Object.entries(audit.vulnerabilities ?? {})) {
+            console.log(JSON.stringify({name, severity:v.severity, range:v.range, nodes:v.nodes, fixAvailable:v.fixAvailable, via:v.via}));
+          }
+          if (audit.error || !audit.metadata) process.exitCode = 1;
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dependency-audit
+          path: dependency-audit.json
+          retention-days: 14
+      - name: Fail when audit finds vulnerabilities or cannot complete
+        if: steps.audit.outcome == 'failure'
+        run: exit 1

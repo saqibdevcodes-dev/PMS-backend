@@ -1,0 +1,3 @@
+ALTER TABLE "Booking"
+ADD COLUMN "brokerName" TEXT,
+ADD COLUMN "brokerageFee" DECIMAL(18, 2) NOT NULL DEFAULT 0;
