@@ -15,6 +15,8 @@ defaults:
     shell: bash
 
 jobs:
+  security:
+    uses: ./.github/workflows/security-guard.yml
   validate:
     name: 1. Validate and test
     runs-on: ubuntu-latest
@@ -91,6 +93,7 @@ jobs:
           docker compose up -d --wait postgres redis mail
           compose=(docker compose -f compose.yaml -f "$RUNNER_TEMP/compose.release.yaml" --profile app)
           "${compose[@]}" run --rm --no-deps --pull never api npm run db:migrate
+          "${compose[@]}" run --rm --no-deps --pull never api node dist/scripts/backfill-letter-search.js
           "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 api worker
           node deployment/verify-release.mjs "$GITHUB_SHA" docs/openapi.json http://127.0.0.1:4000
       - name: Package deployment artifact
@@ -117,7 +120,7 @@ jobs:
 
   deploy:
     name: 3. Deploy and verify production
-    needs: build
+    needs: [build, security]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25

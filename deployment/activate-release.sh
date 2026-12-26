@@ -89,6 +89,8 @@ test -s "$release/database-before.dump"
 application_changed=1
 "${compose[@]}" stop api worker
 "${current[@]}" run --rm --no-deps --pull never api npm run db:migrate
+# Index legacy letters while both writers are stopped.
+"${current[@]}" run --rm --no-deps --pull never api node dist/scripts/backfill-letter-search.js
 "${current[@]}" up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 180 api worker
 
 for service in api worker; do
