@@ -40,7 +40,7 @@ import { embedded, testDb as db, closeEmbedded } from './embedded-postgres.js';
 import { AppError } from '../src/common/errors.js';
 import { purchaseRoutes } from '../src/modules/finance/purchases.js';
 import { accountingCompletionRoutes } from '../src/modules/finance/accounting.js';
-import { defaultAccounts, postJournal } from '../src/modules/finance/service.js';
+import { defaultAccounts } from '../src/modules/finance/service.js';
 import { report } from '../src/modules/reports/service.js';
 import { customerStatementReport } from '../src/modules/reports/customer-statement.js';
 import { scopedBooking } from '../src/modules/sales/service.js';
@@ -105,7 +105,7 @@ const ctx = () => ({
 beforeAll(async () => {
   const migrations = (await readdir('prisma/migrations')).filter((name) => /^\d/.test(name)).sort();
   const latest = migrations.find((name) => name.endsWith('expense_payment_vouchers'))!;
-  for (const folder of migrations.filter((folder) => folder !== latest)) {
+  for (const folder of migrations.filter((folder) => folder < latest)) {
     await embedded.exec(await readFile('prisma/migrations/' + folder + '/migration.sql', 'utf8'));
   }
   const old = await embedded.query<{ id: string }>(
@@ -133,16 +133,27 @@ beforeAll(async () => {
       category: 'INDIRECT_EXPENSE',
     },
   });
+  const period = await db.accountingPeriod.findFirstOrThrow({
+    where: { projectId, startDate: { lte: new Date(day) }, endDate: { gte: new Date(day) } },
+  });
   const journal = await db.$transaction((tx) =>
-    postJournal(tx, ctx(), {
-      source: 'EXPENSE',
-      sourceId: 'dddddddd-dddd-4ddd-addd-dddddddddddd',
-      description: 'Historical expense',
-      postedAt: new Date(day),
-      lines: [
-        { accountId: expense.id, debit: '21', credit: '0' },
-        { accountId: cash, debit: '0', credit: '21' },
-      ],
+    tx.journal.create({
+      data: {
+        projectId,
+        periodId: period.id,
+        reference: 'JV-HISTORICAL',
+        createdBy: actorId,
+        source: 'EXPENSE',
+        sourceId: 'dddddddd-dddd-4ddd-addd-dddddddddddd',
+        description: 'Historical expense',
+        postedAt: new Date(day),
+        lines: {
+          create: [
+            { accountId: expense.id, debit: '21', credit: '0' },
+            { accountId: cash, debit: '0', credit: '21' },
+          ],
+        },
+      },
     }),
   );
   const historical = await embedded.query<{ id: string }>(
@@ -153,6 +164,8 @@ beforeAll(async () => {
   );
   legacyId = historical.rows[0]!.id;
   await embedded.exec(await readFile('prisma/migrations/' + latest + '/migration.sql', 'utf8'));
+  for (const folder of migrations.filter((folder) => folder > latest))
+    await embedded.exec(await readFile('prisma/migrations/' + folder + '/migration.sql', 'utf8'));
   const bankAccount = await db.account.create({
     data: { projectId, code: '1001', name: 'Test bank', type: 'ASSET', category: 'ASSET' },
   });

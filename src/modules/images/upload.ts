@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import multer from 'multer';
 import { fileTypeFromBuffer } from 'file-type';
-import { db } from '../../database/client.js';
-import { requireState } from '../../common/errors.js';
-import { putObject } from '../../integrations/storage.js';
+import { transaction } from '../../database/client.js';
+import { found, requireState } from '../../common/errors.js';
+import { putObject, deleteObject } from '../../integrations/storage.js';
 import { env } from '../../config/env.js';
 import type { ImagePurpose } from './service.js';
 
@@ -58,15 +58,28 @@ export async function uploadImage(
   }
   const key = `images/${randomUUID()}.${detected.ext}`;
   await putObject(key, file.buffer, detected.mime);
-  return db.imageAsset.create({
-    data: {
-      purpose,
-      projectId,
-      uploadedBy,
-      key,
-      name: path.basename(file.originalname).slice(0, 200),
-      mime: detected.mime,
-      size: file.size,
-    },
-  });
+  try {
+    return await transaction(async (tx) => {
+      if (projectId) {
+        const project = await tx.$queryRaw<
+          { id: string }[]
+        >`SELECT id FROM "Project" WHERE id=${projectId}::uuid FOR KEY SHARE`;
+        found(project[0]);
+      }
+      return tx.imageAsset.create({
+        data: {
+          purpose,
+          projectId,
+          uploadedBy,
+          key,
+          name: path.basename(file.originalname).slice(0, 200),
+          mime: detected.mime,
+          size: file.size,
+        },
+      });
+    });
+  } catch (error) {
+    await deleteObject(key);
+    throw error;
+  }
 }

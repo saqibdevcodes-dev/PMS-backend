@@ -653,6 +653,9 @@ model Dealer {
   projectId         String             @db.Uuid
   name              String
   phone             String
+  email             String             @default("")
+  address           String             @default("")
+  cnicEncrypted     String?
   active            Boolean            @default(true)
   commissionPercent Decimal            @default(0) @db.Decimal(5, 2)
   createdAt         DateTime           @default(now())
@@ -682,6 +685,10 @@ model DealerCommission {
   status           WorkflowStatus @default(PENDING)
   settledAt        DateTime?
   paymentReference String?
+  expenseId        String?        @unique @db.Uuid
+  requiresReview   Boolean        @default(false)
+  keepOnCancellation Boolean      @default(false)
+  expense          Expense?       @relation(fields: [expenseId], references: [id], onDelete: Restrict)
   dealer           Dealer         @relation(fields: [dealerId], references: [id], onDelete: Restrict)
   booking          Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
 }
@@ -1065,6 +1072,7 @@ model Expense {
   document             Document?                  @relation(fields: [documentId], references: [id], onDelete: SetNull)
   attachments          ExpenseAttachment[]
   allocations          ExpensePaymentAllocation[]
+  dealerCommission     DealerCommission?
 
   @@index([projectId, incurredAt])
   @@index([projectId, payeeKey])

@@ -1,3 +1,4 @@
+import { cancelBookingCommission } from '../sales/commissions.js';
 import {
   requireRefundOutsideVouchers,
   reservedBookingRefunds,
@@ -340,31 +341,7 @@ export async function completeCancellation(ctx: Context, id: string) {
           },
         ],
       });
-    const commission = await tx.dealerCommission.findUnique({ where: { bookingId: booking.id } });
-    if (commission) {
-      if (commission.status === 'COMPLETED')
-        await postJournal(tx, ctx, {
-          source: 'COMMISSION_CLAWBACK',
-          sourceId: commission.id,
-          description: 'Dealer commission recoverable after cancellation',
-          lines: [
-            {
-              accountId: await mappedAccount(tx, ctx.projectId, 'dealerRecoverable'),
-              debit: commission.amount,
-              credit: 0,
-            },
-            {
-              accountId: await mappedAccount(tx, ctx.projectId, 'commissionExpense'),
-              debit: 0,
-              credit: commission.amount,
-            },
-          ],
-        });
-      await tx.dealerCommission.update({
-        where: { id: commission.id },
-        data: { status: 'REJECTED' },
-      });
-    }
+    await cancelBookingCommission(tx, ctx, booking.id);
     await tx.booking.update({ where: { id: booking.id }, data: { status: 'CANCELLED' } });
     await tx.bookingOwner.updateMany({
       where: { bookingId: booking.id, validTo: null },

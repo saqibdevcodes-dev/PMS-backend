@@ -58,9 +58,13 @@ export async function businessEvent(event: { id: string; payload: Prisma.JsonVal
     .parse(event.payload);
   const title = input.kind === 'NDC issued' ? 'Clearance certificate issued' : input.kind;
   await transaction(async (tx) => {
+    const project = await tx.$queryRaw<
+      { id: string }[]
+    >`SELECT id FROM "Project" WHERE id=${input.projectId}::uuid FOR KEY SHARE`;
+    if (!project.length) return;
     await tx.$queryRaw`SELECT id FROM "Outbox" WHERE id=${event.id}::uuid FOR UPDATE`;
-    const current = await tx.outbox.findUniqueOrThrow({ where: { id: event.id } });
-    if (current.processedAt) return;
+    const current = await tx.outbox.findUnique({ where: { id: event.id } });
+    if (!current || current.processedAt) return;
     const users = await tx.userProjectAccess.findMany({
       where: { projectId: input.projectId, user: { active: true, accountType: 'STAFF' } },
       include: { user: { select: { devices: { select: { pushToken: true } } } } },

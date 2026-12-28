@@ -50,6 +50,7 @@ import { permissions } from '../src/common/permissions.js';
 import { imageRoutes } from '../src/modules/images/routes.js';
 import { foundationRoutes } from '../src/modules/foundation/routes.js';
 import { searchRoutes } from '../src/modules/foundation/search.js';
+import { cancelBookingCommission } from '../src/modules/sales/commissions.js';
 import { crmRoutes } from '../src/modules/crm/routes.js';
 import { documentRoutes } from '../src/modules/documents/routes.js';
 import { letterRoutes } from '../src/modules/documents/letters.js';
@@ -220,6 +221,265 @@ beforeAll(async () => {
   ).id;
 }, 60000);
 afterAll(closeEmbedded);
+
+describe('dealer commission expenses', () => {
+  async function fixture() {
+    const project = await post('/projects').send({
+      name: 'Commission flow ' + randomUUID().slice(0, 8),
+      location: 'Lahore',
+    });
+    expect(project.status, project.text).toBe(201);
+    const pid = project.body.data.id as string,
+      base = `/projects/${pid}`;
+    const customer = await db.customer.create({
+      data: {
+        projectId: pid,
+        name: 'Commission buyer',
+        phone: '03001234567',
+        reference: randomUUID(),
+        identityEncrypted: 'test',
+        identityHash: randomUUID(),
+        identityLast4: '1234',
+      },
+    });
+    const unit = await db.unit.create({
+      data: {
+        projectId: pid,
+        number: 'COM-1',
+        type: 'RESIDENTIAL_PLOT',
+        size: '5',
+        measurementUnit: 'marla',
+        price: '1000000',
+        features: [],
+      },
+    });
+    const dealer = await post(base + '/dealers').send({
+      name: 'Commission dealer',
+      phone: '03005558888',
+      commissionPercent: '2',
+    });
+    expect(dealer.status, dealer.text).toBe(201);
+    const created = await post(base + '/bookings').send({
+      customerId: customer.id,
+      unitId: unit.id,
+      dealerId: dealer.body.data.id,
+      brokerageFee: '20000.00',
+      paymentType: 'FULL_PAYMENT',
+      confirm: false,
+    });
+    expect(created.status, created.text).toBe(201);
+    const booking = created.body.data.booking;
+    const setting = await db.projectSetting.findUniqueOrThrow({
+      where: { projectId_key: { projectId: pid, key: 'accounting' } },
+    });
+    const cashId = (setting.value as Record<string, string>).cash!;
+    return { pid, base, booking, unit, dealer: dealer.body.data, cashId };
+  }
+  it('posts one commission on confirmation, pays in parts, reverses and adjusts without double-counting profit', async () => {
+    const { pid, base, booking, unit, dealer, cashId } = await fixture();
+    expect(await db.expense.count({ where: { bookingId: booking.id } })).toBe(0);
+    const confirmed = await post(base + '/bookings/' + booking.id + '/confirm').send({});
+    expect(confirmed.status, confirmed.text).toBe(200);
+    const commission = await db.dealerCommission.findUniqueOrThrow({
+      where: { bookingId: booking.id },
+    });
+    expect(commission.expenseId).not.toBeNull();
+    const expense = await db.expense.findUniqueOrThrow({ where: { id: commission.expenseId! } });
+    expect(expense).toMatchObject({
+      kind: 'DEALER_COMMISSION',
+      category: 'Dealer Commission',
+      payeeType: 'AGENT',
+      payeeId: dealer.id,
+      unitId: unit.id,
+      bookingId: booking.id,
+      paymentStatus: 'PENDING',
+    });
+    expect(expense.amount.toFixed(2)).toBe('20000.00');
+    const payableDealers = await get(base + '/dealer-payables');
+    expect(payableDealers.status, payableDealers.text).toBe(200);
+    expect(payableDealers.body.data.items).toEqual([
+      expect.objectContaining({
+        id: dealer.id,
+        outstanding: '20000.00',
+        expenseCount: 1,
+        expense: expect.objectContaining({ id: expense.id, outstanding: '20000.00' }),
+      }),
+    ]);
+    expect((await get(base + '/dealer-payables?search=not-a-dealer')).body.data.items).toEqual([]);
+    expect((await get(base + '/dealer-payables', 'viewer')).status).toBe(403);
+    expect(
+      (await db.booking.findUniqueOrThrow({ where: { id: booking.id } })).total.toFixed(2),
+    ).toBe('1000000.00');
+    const pay = (amount: string) =>
+      post(base + '/payment-vouchers')
+        .set('Idempotency-Key', randomUUID())
+        .send({
+          paymentAccountId: cashId,
+          method: 'CASH',
+          paidAt: new Date().toISOString().slice(0, 10),
+          allocations: [{ expenseId: expense.id, amount }],
+        });
+    const first = await pay('8000.00');
+    expect(first.status, first.text).toBe(201);
+    expect((await get(base + '/dealer-payables')).body.data.items[0].outstanding).toBe('12000.00');
+    await db.dealerCommission.update({
+      where: { id: commission.id },
+      data: { requiresReview: true },
+    });
+    expect((await get(base + '/dealer-payables')).body.data.items).toEqual([]);
+    await db.dealerCommission.update({
+      where: { id: commission.id },
+      data: { requiresReview: false },
+    });
+    expect((await get(base + '/bookings/' + booking.id + '/commission')).body.data).toMatchObject({
+      paid: '8000.00',
+      remaining: '12000.00',
+    });
+    expect((await get(base + '/dealers/' + dealer.id)).body.data).toMatchObject({
+      commissionPaid: '8000.00',
+      commissionPending: '12000.00',
+    });
+    expect((await pay('13000.00')).status).toBe(422);
+    const second = await pay('12000.00');
+    expect(second.status, second.text).toBe(201);
+    expect((await get(base + '/dealer-payables')).body.data.items).toEqual([]);
+    expect(
+      (await db.dealerCommission.findUniqueOrThrow({ where: { id: commission.id } })).status,
+    ).toBe('COMPLETED');
+    const adjust = (amount: string, expectedAmount = '20000.00') =>
+      request(app)
+        .patch('/api/v1' + base + '/bookings/' + booking.id + '/commission')
+        .set('Authorization', 'Bearer staff')
+        .send({
+          dealerId: dealer.id,
+          amount,
+          expectedAmount,
+          expectedDealerId: dealer.id,
+          expectedExpenseId: expense.id,
+          reason: 'Correct agreed commission',
+        });
+    expect((await adjust('10000.00')).status).toBe(409);
+    for (const voucher of [first, second])
+      expect(
+        (
+          await post(base + '/payment-vouchers/' + voucher.body.data.id + '/reverse').send({
+            reason: 'Correct the commission payments',
+          })
+        ).status,
+      ).toBe(200);
+    const adjusted = await adjust('10000.00');
+    expect(adjusted.status, adjusted.text).toBe(200);
+    expect(adjusted.body.data.expenseId).not.toBe(expense.id);
+    expect((await db.expense.findUniqueOrThrow({ where: { id: expense.id } })).status).toBe(
+      'REVERSED',
+    );
+    expect(await db.expense.count({ where: { bookingId: booking.id, status: 'POSTED' } })).toBe(1);
+    expect((await adjust('11000.00')).status).toBe(409);
+    const vendor = await db.vendor.create({
+      data: { projectId: pid, name: 'Commission test seller', phone: '03001112222' },
+    });
+    await db.propertyPurchase.create({
+      data: {
+        projectId: pid,
+        unitId: unit.id,
+        vendorId: vendor.id,
+        reference: randomUUID(),
+        title: 'Commission cost test',
+        location: 'Lahore',
+        purchaseDate: new Date(),
+        price: '500000',
+        total: '500000',
+        fileReference: randomUUID(),
+        createdBy: staffId,
+      },
+    });
+    const report = await get(base + '/deal-profitability');
+    expect(report.status, report.text).toBe(200);
+    expect(report.body.data.deals[0].totalDealCost).toBe('510000.00');
+    await db.$transaction(async (tx) => {
+      await cancelBookingCommission(tx, { ...context(), projectId: pid }, booking.id);
+      await tx.booking.update({ where: { id: booking.id }, data: { status: 'CANCELLED' } });
+    });
+    expect(
+      (await db.expense.findUniqueOrThrow({ where: { id: adjusted.body.data.expenseId } })).status,
+    ).toBe('REVERSED');
+    expect(
+      (await db.dealerCommission.findUniqueOrThrow({ where: { id: commission.id } })).status,
+    ).toBe('REJECTED');
+  });
+  it('reconciles a historical settlement with an existing paid expense without paying it twice', async () => {
+    const { pid, base, booking, unit, dealer, cashId } = await fixture();
+    await db.booking.update({ where: { id: booking.id }, data: { status: 'CONFIRMED' } });
+    await db.dealerCommission.update({
+      where: { bookingId: booking.id },
+      data: { status: 'COMPLETED', requiresReview: true },
+    });
+    const path = `/api/v1${base}/bookings/${booking.id}/commission`;
+    const body = {
+      dealerId: dealer.id,
+      amount: '20000.00',
+      expectedAmount: '20000.00',
+      expectedDealerId: dealer.id,
+      expectedExpenseId: null,
+      reason: 'Reconcile historical payment',
+    };
+    expect(
+      (
+        await request(app)
+          .patch(path)
+          .set('Authorization', 'Bearer staff')
+          .send({ ...body, acknowledgeUnpaid: true })
+      ).status,
+    ).toBe(422);
+    const existing = await post(base + '/expenses')
+      .set('Idempotency-Key', randomUUID())
+      .send({
+        kind: 'OPERATING',
+        category: 'Agent Commission',
+        title: 'Historical dealer payment',
+        payeeType: 'AGENT',
+        payeeId: dealer.id,
+        unitId: unit.id,
+        amount: '20000.00',
+        incurredAt: new Date().toISOString().slice(0, 10),
+        initialPayment: {
+          paymentAccountId: cashId,
+          method: 'CASH',
+          paidAt: new Date().toISOString().slice(0, 10),
+          amount: '20000.00',
+        },
+      });
+    expect(existing.status, existing.text).toBe(201);
+    const linked = await request(app)
+      .patch(path)
+      .set('Authorization', 'Bearer staff')
+      .send({ ...body, existingExpenseId: existing.body.data.expense.id });
+    expect(linked.status, linked.text).toBe(200);
+    expect(linked.body.data).toMatchObject({
+      expenseId: existing.body.data.expense.id,
+      requiresReview: false,
+      status: 'COMPLETED',
+    });
+    expect(await db.expense.count({ where: { projectId: pid } })).toBe(1);
+    expect((await get(base + '/dealers/' + dealer.id)).body.data).toMatchObject({
+      commissionPaid: '20000.00',
+      commissionPending: '0.00',
+    });
+    await db.$transaction(async (tx) => {
+      await cancelBookingCommission(tx, { ...context(), projectId: pid }, booking.id);
+      await tx.booking.update({ where: { id: booking.id }, data: { status: 'CANCELLED' } });
+    });
+    expect(
+      (await db.dealerCommission.findUniqueOrThrow({ where: { bookingId: booking.id } }))
+        .requiresReview,
+    ).toBe(true);
+    expect(
+      (
+        await db.expense.findUniqueOrThrow({ where: { id: existing.body.data.expense.id } })
+      ).paidAmount.toFixed(2),
+    ).toBe('20000.00');
+  });
+});
 
 describe('saved letter management', () => {
   it('searches encrypted forms, updates one record, rejects stale edits and hides deleted letters', async () => {
@@ -1320,13 +1580,13 @@ describe('private record images and guided form contracts', () => {
       await db.auditLog.count({ where: { entityId: saved.id, action: 'inventory.updated' } }),
     ).toBeGreaterThan(0);
   });
-  it('retires dealer endpoints and validates employee photo purpose', async () => {
+  it('supports dealer creation and validates dealer and employee photo purpose', async () => {
     const dealer = { name: 'Dealer', phone: '03001234567', commissionPercent: '2' };
-    expect((await post(`/projects/${projectId}/dealers`).send(dealer)).status).toBe(404);
+    expect((await post(`/projects/${projectId}/dealers`).send(dealer)).status).toBe(201);
     const photoId = await upload('CUSTOMER', projectId);
-    expect((await post(`/projects/${projectId}/dealers`).send({ ...dealer, photoId })).status).toBe(
-      404,
-    );
+    expect(
+      (await post(`/projects/${projectId}/dealers`).send({ ...dealer, photoId })).body.code,
+    ).toBe('IMAGE_SCOPE_MISMATCH');
     const staff = {
       name: 'New staff',
       email: 'new-photo@example.invalid',
@@ -2516,6 +2776,100 @@ describe('retired hold migration with existing records', () => {
 });
 
 describe('integrated supplier, expense and partner accounting', () => {
+  it('edits and deletes partner transactions while keeping cash and capital ledgers balanced', async () => {
+    const project = await post('/projects').send({
+      name: 'Partner transaction changes',
+      location: 'Lahore',
+    });
+    expect(project.status, project.text).toBe(201);
+    const pid = project.body.data.id;
+    const base = `/projects/${pid}`;
+    const setting = await db.projectSetting.findUniqueOrThrow({
+      where: { projectId_key: { projectId: pid, key: 'accounting' } },
+    });
+    const cashId = (setting.value as Record<string, string>).cash!;
+    const partner = (await post(base + '/partners').send({ name: 'Original partner' })).body.data;
+    const otherPartner = (await post(base + '/partners').send({ name: 'Correct partner' })).body
+      .data;
+    const bank = (
+      await post(base + '/accounts').send({
+        code: 'PARTNER-BANK',
+        name: 'Partner bank',
+        type: 'ASSET',
+      })
+    ).body.data;
+    const input = {
+      partnerId: partner.id,
+      cashAccountId: cashId,
+      kind: 'CONTRIBUTION',
+      amount: '1000.00',
+      transactedAt: new Date().toISOString(),
+      description: 'Partner contribution',
+    };
+    const created = await post(base + '/capital-transactions').send(input);
+    expect(created.status, created.text).toBe(201);
+    const entry = created.body.data;
+    const path = `/api/v1${base}/capital-transactions/${entry.id}`;
+    const edit = (body: object, token = 'staff') =>
+      request(app)
+        .patch(path)
+        .set('Authorization', 'Bearer ' + token)
+        .send(body);
+    const changes = {
+      ...input,
+      partnerId: otherPartner.id,
+      cashAccountId: bank.id,
+      kind: 'WITHDRAWAL',
+      amount: '250.00',
+      expectedJournalId: entry.journalId,
+      reason: 'Correct the partner and account',
+    };
+    expect((await edit(changes, 'viewer')).status).toBe(403);
+    const invalid = await edit({ ...changes, cashAccountId: randomUUID() });
+    expect(invalid.status, invalid.text).toBe(404);
+    expect(await db.journal.count({ where: { reversalOfId: entry.journalId } })).toBe(0);
+    const edited = await edit(changes);
+    expect(edited.status, edited.text).toBe(200);
+    expect(edited.body.data).toMatchObject({
+      id: entry.id,
+      reference: entry.reference,
+      amount: '250',
+      partnerId: otherPartner.id,
+      kind: 'WITHDRAWAL',
+    });
+    expect(edited.body.data.journalId).not.toBe(entry.journalId);
+    expect((await edit(changes)).status).toBe(409);
+    const partners = (await get(base + '/partners')).body.data;
+    expect(partners.find((p: { id: string }) => p.id === partner.id).balance).toBe('0.00');
+    expect(partners.find((p: { id: string }) => p.id === otherPartner.id).balance).toBe('-250.00');
+    const ledgerBalance = async (account: string) => {
+      const lines = await db.journalLine.findMany({ where: { accountId: account } });
+      return sum(lines.map((line) => line.debit.minus(line.credit))).toFixed(2);
+    };
+    expect(await ledgerBalance(cashId)).toBe('0.00');
+    expect(await ledgerBalance(bank.id)).toBe('-250.00');
+    const deleted = await request(app).delete(path).set('Authorization', 'Bearer staff').send({
+      expectedJournalId: edited.body.data.journalId,
+      reason: 'Remove incorrect transaction',
+    });
+    expect(deleted.status, deleted.text).toBe(200);
+    expect((await get(base + '/capital-transactions')).body.data.items).toEqual([]);
+    expect((await get(base + '/partners/' + otherPartner.id)).body.data.transactions).toEqual([]);
+    expect((await get(base + '/capital-transactions/' + entry.id)).status).toBe(404);
+    expect(await ledgerBalance(bank.id)).toBe('0.00');
+    expect(await ledgerBalance(otherPartner.capitalAccountId)).toBe('0.00');
+    expect(
+      (await db.capitalTransaction.findUniqueOrThrow({ where: { id: entry.id } })).status,
+    ).toBe('DELETED');
+    expect(
+      await db.auditLog.count({
+        where: {
+          entityId: entry.id,
+          action: { in: ['capital_transaction.updated', 'capital_transaction.deleted'] },
+        },
+      }),
+    ).toBe(2);
+  });
   it('uses the project cash default, category mappings and private expense attachments', async () => {
     const project = await post('/projects').send({
       name: 'Shop expense settings',

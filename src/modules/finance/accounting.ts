@@ -30,6 +30,59 @@ import { postJournal, reverseJournal } from './service.js';
 
 const root = '/projects/:projectId';
 const paymentMethods = expenseMethod;
+const capitalBody = z
+  .object({
+    partnerId: uuid,
+    cashAccountId: uuid,
+    kind: z.enum(['CONTRIBUTION', 'WITHDRAWAL']),
+    amount: money.refine((value) => decimal(value).gt(0), 'Amount must be greater than zero.'),
+    transactedAt: z.iso.datetime(),
+    description: z.string().trim().min(3).max(1000),
+  })
+  .strict();
+const capitalChange = z
+  .object({
+    expectedJournalId: uuid,
+    reason: z.string().trim().min(3).max(1000),
+  })
+  .strict();
+
+async function capitalPosting(
+  tx: Tx,
+  ctx: Context,
+  body: z.infer<typeof capitalBody>,
+  transactionId: string,
+  source = 'CAPITAL_TRANSACTION',
+) {
+  const partner = found(
+    await tx.partner.findFirst({
+      where: { id: body.partnerId, projectId: ctx.projectId, active: true },
+    }),
+  );
+  const cash = found(
+    await tx.account.findFirst({
+      where: { id: body.cashAccountId, projectId: ctx.projectId, type: 'ASSET', active: true },
+    }),
+    'Choose an active cash or bank asset account.',
+  );
+  const contribution = body.kind === 'CONTRIBUTION';
+  const journal = await postJournal(tx, ctx, {
+    source,
+    sourceId: transactionId,
+    description: body.description,
+    postedAt: new Date(body.transactedAt),
+    lines: contribution
+      ? [
+          { accountId: cash.id, debit: body.amount, credit: '0' },
+          { accountId: partner.capitalAccountId, debit: '0', credit: body.amount },
+        ]
+      : [
+          { accountId: partner.capitalAccountId, debit: body.amount, credit: '0' },
+          { accountId: cash.id, debit: '0', credit: body.amount },
+        ],
+  });
+  return { partner, cash, journal };
+}
 
 const supplierPaymentBody = z
   .object({
@@ -657,6 +710,7 @@ export function accountingCompletionRoutes(app: Express) {
               document: ctx.actor.permissions.has('documents.read')
                 ? { select: { name: true } }
                 : false,
+              dealerCommission: { select: { bookingId: true, requiresReview: true } },
             },
             orderBy: [{ incurredAt: query.sort }, { id: query.sort }],
           }),
@@ -832,6 +886,7 @@ export function accountingCompletionRoutes(app: Express) {
             include: {
               capitalAccount: true,
               transactions: {
+                where: { status: { not: 'DELETED' } },
                 include: { cashAccount: true, journal: { select: { reference: true } } },
                 orderBy: { transactedAt: 'desc' },
               },
@@ -855,6 +910,7 @@ export function accountingCompletionRoutes(app: Express) {
         projectId: ctx.projectId,
         partnerId: query.partnerId,
         status: query.status,
+        AND: [{ status: { not: 'DELETED' } }],
         ...(query.from || query.to
           ? {
               transactedAt: {
@@ -888,56 +944,13 @@ export function accountingCompletionRoutes(app: Express) {
     {
       permission: 'finance.post',
       summary: 'Post a partner capital contribution or withdrawal',
-      body: z
-        .object({
-          partnerId: uuid,
-          cashAccountId: uuid,
-          kind: z.enum(['CONTRIBUTION', 'WITHDRAWAL']),
-          amount: money.refine(
-            (value) => decimal(value).gt(0),
-            'Amount must be greater than zero.',
-          ),
-          transactedAt: z.iso.datetime(),
-          description: z.string().trim().min(3).max(1000),
-        })
-        .strict(),
+      body: capitalBody,
       status: 201,
     },
     async (ctx, body) =>
       transaction(async (tx) => {
-        const partner = found(
-          await tx.partner.findFirst({
-            where: { id: body.partnerId, projectId: ctx.projectId, active: true },
-          }),
-        );
-        const cash = found(
-          await tx.account.findFirst({
-            where: {
-              id: body.cashAccountId,
-              projectId: ctx.projectId,
-              type: 'ASSET',
-              active: true,
-            },
-          }),
-          'Choose an active cash or bank asset account.',
-        );
         const transactionId = randomUUID();
-        const contribution = body.kind === 'CONTRIBUTION';
-        const journal = await postJournal(tx, ctx, {
-          source: 'CAPITAL_TRANSACTION',
-          sourceId: transactionId,
-          description: body.description,
-          postedAt: new Date(body.transactedAt),
-          lines: contribution
-            ? [
-                { accountId: cash.id, debit: body.amount, credit: '0' },
-                { accountId: partner.capitalAccountId, debit: '0', credit: body.amount },
-              ]
-            : [
-                { accountId: partner.capitalAccountId, debit: body.amount, credit: '0' },
-                { accountId: cash.id, debit: '0', credit: body.amount },
-              ],
-        });
+        const { partner, cash, journal } = await capitalPosting(tx, ctx, body, transactionId);
         const record = await tx.capitalTransaction.create({
           data: {
             id: transactionId,
@@ -966,6 +979,147 @@ export function accountingCompletionRoutes(app: Express) {
       }),
   );
 
+  endpoint(
+    app,
+    'get',
+    root + '/capital-transactions/:id',
+    {
+      permission: 'finance.read',
+      summary: 'View a partner transaction',
+    },
+    async (ctx, _b, _q, req) =>
+      found(
+        await db.capitalTransaction.findFirst({
+          where: { id: id(req), projectId: ctx.projectId, status: { not: 'DELETED' } },
+          include: {
+            partner: { select: { id: true, name: true } },
+            cashAccount: true,
+            journal: { select: { id: true, reference: true } },
+          },
+        }),
+      ),
+  );
+  endpoint(
+    app,
+    'patch',
+    root + '/capital-transactions/:id',
+    {
+      permission: 'finance.reverse',
+      summary: 'Edit a partner transaction and update its accounting entries',
+      body: capitalBody.extend(capitalChange.shape),
+    },
+    async (ctx, { expectedJournalId, reason, ...body }, _q, req) =>
+      transaction(async (tx) => {
+        requireState(
+          ctx.actor.permissions.has('finance.post'),
+          'FORBIDDEN',
+          'Posting permission is required.',
+          403,
+        );
+        await lock(tx, 'CapitalTransaction', id(req));
+        const entry = found(
+          await tx.capitalTransaction.findFirst({
+            where: { id: id(req), projectId: ctx.projectId, status: { not: 'DELETED' } },
+          }),
+        );
+        requireState(
+          entry.status === 'POSTED',
+          'TRANSACTION_NOT_POSTED',
+          'Only posted transactions can be edited.',
+          409,
+        );
+        requireState(
+          entry.journalId === expectedJournalId,
+          'TRANSACTION_CHANGED',
+          'This transaction has changed. Refresh and review it before saving.',
+          409,
+        );
+        const reversal = await reverseJournal(tx, ctx, entry.journalId, reason);
+        const { journal } = await capitalPosting(
+          tx,
+          ctx,
+          body,
+          entry.journalId,
+          'CAPITAL_TRANSACTION_EDIT',
+        );
+        const result = await tx.capitalTransaction.update({
+          where: { id: entry.id },
+          data: {
+            ...body,
+            transactedAt: new Date(body.transactedAt),
+            journalId: journal.id,
+          },
+          include: {
+            partner: { select: { id: true, name: true } },
+            cashAccount: true,
+            journal: true,
+          },
+        });
+        await audit(tx, ctx, 'capital_transaction.updated', entry.id, {
+          reason,
+          previousJournalId: entry.journalId,
+          reversalId: reversal.id,
+          journalId: journal.id,
+          before: {
+            partnerId: entry.partnerId,
+            cashAccountId: entry.cashAccountId,
+            kind: entry.kind,
+            amount: entry.amount.toFixed(2),
+            transactedAt: entry.transactedAt,
+            description: entry.description,
+          },
+          after: body,
+        });
+        return result;
+      }),
+  );
+  endpoint(
+    app,
+    'delete',
+    root + '/capital-transactions/:id',
+    {
+      permission: 'finance.reverse',
+      summary: 'Delete a partner transaction and undo its accounting effect',
+      body: capitalChange,
+    },
+    async (ctx, { expectedJournalId, reason }, _q, req) =>
+      transaction(async (tx) => {
+        await lock(tx, 'CapitalTransaction', id(req));
+        const entry = found(
+          await tx.capitalTransaction.findFirst({
+            where: { id: id(req), projectId: ctx.projectId, status: { not: 'DELETED' } },
+          }),
+        );
+        requireState(
+          entry.journalId === expectedJournalId,
+          'TRANSACTION_CHANGED',
+          'This transaction has changed. Refresh and review it before deleting.',
+          409,
+        );
+        requireState(
+          ['POSTED', 'REVERSED'].includes(entry.status),
+          'TRANSACTION_STATUS',
+          'This transaction cannot be deleted.',
+          409,
+        );
+        const reversal =
+          entry.status === 'POSTED' ? await reverseJournal(tx, ctx, entry.journalId, reason) : null;
+        await tx.capitalTransaction.update({
+          where: { id: entry.id },
+          data: {
+            status: 'DELETED',
+            reversalId: reversal?.id ?? entry.reversalId,
+          },
+        });
+        await audit(tx, ctx, 'capital_transaction.deleted', entry.id, {
+          reason,
+          reference: entry.reference,
+          journalId: entry.journalId,
+          reversalId: reversal?.id ?? entry.reversalId,
+        });
+        return { id: entry.id, deleted: true };
+      }),
+  );
   endpoint(
     app,
     'post',

@@ -18,6 +18,7 @@ import {
 import { mappedAccount, postJournal, reverseJournal } from './service.js';
 
 export const expenseKind = z.enum([
+  'DEALER_COMMISSION',
   'OPERATING',
   'CAPITALIZED',
   'BUYBACK',
@@ -151,7 +152,7 @@ const inventory = (tx: Tx, ctx: Context) =>
     'PURCHASE',
   );
 
-async function resolvePayee(tx: Tx, ctx: Context, input: ExpenseInput) {
+async function resolvePayee(tx: Tx, ctx: Context, input: ExpenseInput, commission = false) {
   const { payeeId: id, payeeType: type, payeeName, kind } = input;
   const projectId = ctx.projectId;
   requireState(
@@ -210,7 +211,7 @@ async function resolvePayee(tx: Tx, ctx: Context, input: ExpenseInput) {
       );
       break;
     case 'AGENT':
-      permission(ctx, 'dealers.read');
+      if (!commission) permission(ctx, 'dealers.read');
       party = found(
         await tx.dealer.findFirst({
           where: { id, projectId },
@@ -357,6 +358,7 @@ export async function saveExpense(
   input: ExpenseInput,
   draft: boolean,
   existingId?: string,
+  commissionId?: string,
 ) {
   const { projectId } = ctx;
   const existing = existingId ? await scopedExpense(tx, ctx, existingId) : null;
@@ -369,6 +371,25 @@ export async function saveExpense(
     await tx.project.findUnique({ where: { id: projectId }, select: { timezone: true } }),
   );
   const incurredAt = validateDay(input.incurredAt, project.timezone);
+  const commission = commissionId
+    ? found(
+        await tx.dealerCommission.findFirst({
+          where: { id: commissionId, dealer: { projectId }, booking: { status: 'CONFIRMED' } },
+          include: { booking: true },
+        }),
+      )
+    : null;
+  requireState(
+    input.kind !== 'DEALER_COMMISSION' ||
+      (commission &&
+        !draft &&
+        input.payeeType === 'AGENT' &&
+        input.payeeId === commission.dealerId &&
+        decimal(input.amount).eq(commission.amount)),
+    'COMMISSION_MANAGED',
+    'Create and adjust dealer commission from the booking commission panel.',
+    422,
+  );
   const setting = await tx.projectSetting.findUnique({
     where: { projectId_key: { projectId, key: 'expenseCategories' } },
   });
@@ -387,7 +408,21 @@ export async function saveExpense(
     'Select the transaction type that matches this category.',
     422,
   );
-  const party = await resolvePayee(tx, ctx, input);
+  const party = await resolvePayee(tx, ctx, input, Boolean(commission));
+  if (!commission && category.name === 'Agent Commission' && input.payeeId && input.unitId) {
+    requireState(
+      !(await tx.dealerCommission.count({
+        where: {
+          dealerId: input.payeeId,
+          booking: { unitId: input.unitId, unit: { projectId } },
+          expense: { status: 'POSTED' },
+        },
+      })),
+      'COMMISSION_ALREADY_RECORDED',
+      'This booking already has a commission expense. Use its payment voucher or commission adjustment instead.',
+      409,
+    );
+  }
   if (input.attachmentIds?.length || (existing && input.attachmentIds)) {
     permission(ctx, 'documents.read');
     requireState(
@@ -412,13 +447,23 @@ export async function saveExpense(
   const vendorId = input.payeeType === 'SUPPLIER' ? input.payeeId : undefined;
   const amount = decimal(input.amount);
   let unitId = input.unitId;
-  let bookingId: string | undefined;
+  let bookingId: string | undefined = commission?.bookingId;
+  if (commission) unitId = commission.booking.unitId;
   let purchaseId: string | undefined;
   let refundPaymentId: string | undefined;
   let cancellationRefundId: string | undefined;
   let expenseAccountId: string | undefined;
   let payableAccountId: string | undefined;
-  if (input.kind === 'BUYBACK') {
+  if (input.kind === 'DEALER_COMMISSION') {
+    expenseAccountId = await systemAccount(
+      tx,
+      ctx,
+      'SYS-DEALER-COMMISSION',
+      'Dealer commission expense',
+      'EXPENSE',
+      'EXPENSE',
+    );
+  } else if (input.kind === 'BUYBACK') {
     permission(ctx, 'bookings.read');
     permission(ctx, 'payments.read');
     requireState(input.bookingId, 'SALE_REQUIRED', 'Choose the original sale.', 422);
@@ -653,6 +698,7 @@ export async function saveExpense(
   }
 
   const treatment = {
+    DEALER_COMMISSION: 'OPERATING',
     OPERATING: 'OPERATING',
     CAPITALIZED: 'CAPITALIZED',
     BUYBACK: 'CAPITALIZED',
@@ -784,6 +830,20 @@ export async function postVoucher(tx: Tx, ctx: Context, input: z.infer<typeof vo
   const expenses = [];
   for (const id of ids) expenses.push(await scopedExpense(tx, ctx, id));
   const allocations = allocateExpensePayments(expenses, input.allocations);
+  for (const expense of expenses) {
+    const commission = await tx.dealerCommission.findUnique({
+      where: { expenseId: expense.id },
+      include: { booking: { select: { status: true } } },
+    });
+    if (commission)
+      requireState(
+        !commission.requiresReview &&
+          (commission.booking.status === 'CONFIRMED' || commission.keepOnCancellation),
+        'COMMISSION_REVIEW_REQUIRED',
+        'Review this dealer commission before making a payment.',
+        409,
+      );
+  }
   const payee = expenses[0]!;
   const project = found(
     await tx.project.findUnique({
@@ -932,6 +992,14 @@ async function updateExpensePayments(
   voucher?: { paidAt: Date; reference: string },
 ) {
   const fullyPaid = paidAmount.eq(expense.amount);
+  await tx.dealerCommission.updateMany({
+    where: { expenseId: expense.id },
+    data: {
+      status: fullyPaid ? 'COMPLETED' : 'PENDING',
+      settledAt: fullyPaid ? (voucher?.paidAt ?? new Date()) : null,
+      paymentReference: fullyPaid ? (voucher?.reference ?? null) : null,
+    },
+  });
   if (expense.cancellationRefundId && (fullyPaid || expense.paymentStatus === 'PAID')) {
     await lock(tx, 'Refund', expense.cancellationRefundId);
     await tx.refund.update({
@@ -1035,8 +1103,20 @@ export async function completeBuyback(tx: Tx, ctx: Context, id: string, reason: 
   });
 }
 
-export async function reverseExpense(tx: Tx, ctx: Context, id: string, reason: string) {
+export async function reverseExpense(
+  tx: Tx,
+  ctx: Context,
+  id: string,
+  reason: string,
+  commissionAdjustment = false,
+) {
   const expense = await scopedExpense(tx, ctx, id);
+  requireState(
+    commissionAdjustment || !(await tx.dealerCommission.count({ where: { expenseId: id } })),
+    'COMMISSION_MANAGED',
+    'Adjust this expense from the booking commission panel.',
+    409,
+  );
   requireState(
     expense.status === 'POSTED',
     'EXPENSE_NOT_POSTED',

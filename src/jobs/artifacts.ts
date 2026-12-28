@@ -3,7 +3,7 @@ import { letterSearchTokens } from '../modules/documents/letter-records.js';
 import { z } from 'zod';
 import { db, transaction, lock } from '../database/client.js';
 import { financialReports, report, reportQuery } from '../modules/reports/service.js';
-import { putObject } from '../integrations/storage.js';
+import { putObject, deleteObject } from '../integrations/storage.js';
 import { found, requireState } from '../common/errors.js';
 import { emailUser, webLink } from '../common/notifications.js';
 import { statementPdf } from './statement-pdf.js';
@@ -13,12 +13,14 @@ import { reportWorkbook } from './report-xlsx.js';
 import { exportReportTitle } from './export-format.js';
 export { pdfBuffer } from './report-pdf.js';
 export async function generateArtifact(jobId: string) {
-  const job = found(await db.backgroundJob.findUnique({ where: { id: jobId } }));
-  if (job.status === 'COMPLETED') return;
-  await db.backgroundJob.update({
+  const job = await db.backgroundJob.findUnique({ where: { id: jobId } });
+  if (!job || job.status === 'COMPLETED') return;
+  const started = await db.backgroundJob.updateMany({
     where: { id: job.id },
     data: { status: 'PROCESSING', error: null },
   });
+  if (!started.count) return;
+  let storedKey: string | undefined;
   try {
     // Recheck the requesting user's current project assignment before exposing any data.
     found(
@@ -146,13 +148,17 @@ export async function generateArtifact(jobId: string) {
       mime = 'application/pdf';
     }
     const key = `projects/${job.projectId}/exports/${job.id}.${extension}`;
+    storedKey = key;
     await putObject(key, body, mime);
-    await transaction(async (tx) => {
+    const completed = await transaction(async (tx) => {
+      const project = await tx.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM "Project" WHERE id=${job.projectId}::uuid FOR KEY SHARE`;
+      if (!project.length) return false;
       await lock(tx, 'BackgroundJob', job.id);
-      if (
-        (await tx.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })).status === 'COMPLETED'
-      )
-        return;
+      const current = await tx.backgroundJob.findUnique({ where: { id: job.id } });
+      if (!current) return false;
+      if (current.status === 'COMPLETED') return true;
       if (letter) {
         const ref = await reference(tx, 'LTR');
         await tx.letterRecord.create({
@@ -177,9 +183,15 @@ export async function generateArtifact(jobId: string) {
         job.kind === 'REPORT' ? 'Your report is ready' : 'Your document is ready',
         `Sign in to download your ${job.kind === 'REPORT' ? 'report' : 'document'}: ${webLink()}\n\nDownload reference: ${job.id}`,
       );
+      return true;
     });
+    if (!completed) await deleteObject(key);
   } catch (error) {
-    await db.backgroundJob.update({
+    if (!(await db.backgroundJob.findUnique({ where: { id: job.id } }))) {
+      if (storedKey) await deleteObject(storedKey);
+      return;
+    }
+    await db.backgroundJob.updateMany({
       where: { id: job.id },
       data: {
         status: 'FAILED',

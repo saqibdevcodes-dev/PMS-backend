@@ -29,6 +29,7 @@ export const expenseCategories = z
   );
 
 export const specialCategories = {
+  DEALER_COMMISSION: 'Dealer Commission',
   BUYBACK: 'Property Buyback',
   CUSTOMER_REFUND: 'Customer Refund',
   SUPPLIER_PAYMENT: 'Supplier Payment',

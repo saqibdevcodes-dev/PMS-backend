@@ -88,6 +88,7 @@ export const roleMatrix: Record<string, readonly string[]> = {
     'plans.manage',
   ],
   'Sales Executive': [
+    'dealers.read',
     'projects.read',
     'inventory.read',
     'customers.read',

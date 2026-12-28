@@ -5,10 +5,16 @@ export const db = new PrismaClient({
   adapter: new PrismaPg({ connectionString: env.DATABASE_URL, max: 15 }),
 });
 export type Tx = Prisma.TransactionClient;
-export async function transaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+export async function transaction<T>(
+  work: (tx: Tx) => Promise<T>,
+  options: { timeout?: number } = {},
+): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await db.$transaction(work, { isolationLevel: 'Serializable', timeout: 20000 });
+      return await db.$transaction(work, {
+        isolationLevel: 'Serializable',
+        timeout: options.timeout ?? 20000,
+      });
     } catch (e) {
       const adapterCause =
         e instanceof Prisma.PrismaClientKnownRequestError

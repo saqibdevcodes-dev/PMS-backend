@@ -3170,6 +3170,27 @@
           "isRequired": true
         },
         {
+          "name": "email",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "address",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "cnicEncrypted",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
           "name": "active",
           "type": "Boolean",
           "kind": "scalar",
@@ -3323,6 +3344,34 @@
           "name": "paymentReference",
           "type": "String",
           "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "expenseId",
+          "type": "String",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": false
+        },
+        {
+          "name": "requiresReview",
+          "type": "Boolean",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "keepOnCancellation",
+          "type": "Boolean",
+          "kind": "scalar",
+          "isList": false,
+          "isRequired": true
+        },
+        {
+          "name": "expense",
+          "type": "Expense",
+          "kind": "object",
           "isList": false,
           "isRequired": false
         },
@@ -5520,6 +5569,13 @@
           "kind": "object",
           "isList": true,
           "isRequired": true
+        },
+        {
+          "name": "dealerCommission",
+          "type": "DealerCommission",
+          "kind": "object",
+          "isList": false,
+          "isRequired": false
         }
       ]
     },

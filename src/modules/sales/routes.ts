@@ -18,8 +18,12 @@ import { audit } from '../../common/operations.js';
 import { verifyUserPassword } from '../auth/service.js';
 import * as sales from './service.js';
 import { bookingInput, paymentTerms } from './payment-plan.js';
+import { dealerRoutes } from './dealers.js';
+import { commissionRoutes } from './commissions.js';
 const root = '/projects/:projectId';
 export function salesRoutes(app: Express) {
+  dealerRoutes(app);
+  commissionRoutes(app);
   endpoint(
     app,
     'post',

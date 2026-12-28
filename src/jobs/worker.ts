@@ -25,11 +25,43 @@ const worker = new Worker(
       await scheduleReminders();
       return;
     }
-    const event = await db.outbox.findUniqueOrThrow({ where: { id: job.id! } });
-    if (event.processedAt) return;
+    const event = await db.outbox.findUnique({ where: { id: job.id! } });
+    if (!event || event.processedAt) return;
     if (event.kind === 'export' || event.kind === 'document')
       await generateArtifact(z.object({ jobId: z.uuid() }).parse(event.payload).jobId);
-    else if (event.kind === 'storage-delete') {
+    else if (event.kind === 'project-storage-delete') {
+      const { projectId, keys } = z
+        .object({ projectId: z.uuid(), keys: z.array(z.string()).max(200) })
+        .parse(event.payload);
+      if (await db.project.findUnique({ where: { id: projectId } }))
+        throw new Error('Project still exists');
+      const referenced = new Set([
+        ...(
+          await db.imageAsset.findMany({ where: { key: { in: keys } }, select: { key: true } })
+        ).map((item) => item.key),
+        ...(
+          await db.document.findMany({ where: { key: { in: keys } }, select: { key: true } })
+        ).map((item) => item.key),
+        ...(
+          await db.backgroundJob.findMany({
+            where: { resultKey: { in: keys } },
+            select: { resultKey: true },
+          })
+        ).map((item) => item.resultKey),
+      ]);
+      for (const key of keys) {
+        if (
+          !(
+            key.startsWith(`projects/${projectId}/`) ||
+            /^images\/[a-f0-9-]{36}\.[a-z0-9]+$/i.test(key)
+          ) ||
+          key.includes('\\') ||
+          key.split('/').includes('..')
+        )
+          throw new Error('Invalid project storage key');
+        if (!referenced.has(key)) await deleteObject(key);
+      }
+    } else if (event.kind === 'storage-delete') {
       const { key } = z
         .object({
           key: z.string().regex(/^projects\/[a-f0-9-]{36}\/documents\/[a-f0-9-]{36}\.[a-z0-9]+$/i),
@@ -67,7 +99,7 @@ const worker = new Worker(
     } else if (event.kind === 'business-event') {
       await businessEvent(event);
     } else throw new Error('Unrecognized outbox event');
-    await db.outbox.update({
+    await db.outbox.updateMany({
       where: { id: event.id },
       data: {
         processedAt: new Date(),
@@ -98,7 +130,7 @@ async function dispatch() {
         removeOnFail: false,
       },
     );
-    await db.outbox.update({ where: { id: event.id }, data: { dispatchedAt: new Date() } });
+    await db.outbox.updateMany({ where: { id: event.id }, data: { dispatchedAt: new Date() } });
   }
 }
 await ensureStorage();

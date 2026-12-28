@@ -170,10 +170,13 @@ describe('generated API contract', () => {
     ).toBeUndefined();
     expect(
       routeDocs.filter((route) =>
-        /\/(leads|dealers|approvals|approval-policies|reservations|commissions)(\/|$)/.test(
-          route.path,
-        ),
+        /\/(leads|approvals|approval-policies|reservations)(\/|$)/.test(route.path),
       ),
     ).toHaveLength(0);
+    expect(
+      routeDocs.find(
+        (route) => route.path === '/projects/:projectId/dealers' && route.method === 'post',
+      ),
+    ).toMatchObject({ permission: 'dealers.manage' });
   });
 });

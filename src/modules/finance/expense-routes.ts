@@ -96,6 +96,7 @@ export function centralizedExpenseRoutes(app: Express) {
         await db.expense.findFirst({
           where: { id: id(req), projectId: ctx.projectId },
           include: {
+            dealerCommission: { select: { bookingId: true, requiresReview: true } },
             unit: { select: { number: true } },
             booking: { select: { reference: true } },
             purchase: { select: { reference: true, title: true } },

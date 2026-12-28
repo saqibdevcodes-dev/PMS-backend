@@ -515,7 +515,7 @@ describe('project sellers, land allocation and protected deletion', () => {
       await db.auditLog.count({ where: { entityId: created.id, action: 'project.deleted' } }),
     ).toBe(1);
   });
-  it('refuses project deletion with financial history and leaves all records intact', async () => {
+  it('deletes project financial history after password confirmation and preserves staff accounts', async () => {
     const created = (await create({}).expect(201)).body.data;
     await db.employeeLedgerEntry.create({
       data: {
@@ -527,7 +527,7 @@ describe('project sellers, land allocation and protected deletion', () => {
         debit: '10',
       },
     });
-    const response = await request(app)
+    await request(app)
       .delete('/api/v1/projects/' + created.id)
       .set('Authorization', 'Bearer editor')
       .send({
@@ -535,8 +535,223 @@ describe('project sellers, land allocation and protected deletion', () => {
         confirmDeleteProperties: true,
         expectedPropertyCount: 0,
       })
-      .expect(409);
-    expect(response.body.code).toBe('PROJECT_HAS_HISTORY');
-    expect(await db.project.findUnique({ where: { id: created.id } })).toBeTruthy();
+      .expect(200);
+    expect(await db.project.findUnique({ where: { id: created.id } })).toBeNull();
+    expect(await db.employeeLedgerEntry.count({ where: { projectId: created.id } })).toBe(0);
+    expect(await db.user.findUnique({ where: { id: ids.actor } })).toBeTruthy();
+  });
+  it('deletes posted expenses, vouchers, payments and journals only inside the confirmed project', async () => {
+    const created = (await create({}).expect(201)).body.data;
+    const makeJournal = async (projectId: string) => {
+      const account = await db.account.findFirstOrThrow({ where: { projectId } });
+      const period = await db.accountingPeriod.create({
+        data: { projectId, startDate: new Date('2026-01-01'), endDate: new Date('2026-12-31') },
+      });
+      const journal = await db.$transaction(async (tx) =>
+        tx.journal.create({
+          data: {
+            projectId,
+            periodId: period.id,
+            reference: randomUUID(),
+            source: 'DELETE_TEST',
+            sourceId: randomUUID(),
+            description: 'Deletion fixture',
+            postedAt: new Date('2026-12-27'),
+            createdBy: ids.actor,
+            lines: {
+              create: [
+                { accountId: account.id, debit: '10', credit: '0' },
+                { accountId: account.id, debit: '0', credit: '10' },
+              ],
+            },
+          },
+        }),
+      );
+      return { journal, account };
+    };
+    // A second project has posted records that must remain immutable throughout.
+    const preserved = (await create({}).expect(201)).body.data;
+    const foreign = await makeJournal(preserved.id);
+    const own = await makeJournal(created.id);
+    await expect(db.journal.delete({ where: { id: own.journal.id } })).rejects.toThrow();
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT set_config('pms.deleting_project', ${created.id}, true)`;
+        await tx.journal.delete({ where: { id: foreign.journal.id } });
+      }),
+    ).rejects.toThrow();
+    const customer = await db.customer.create({
+      data: {
+        projectId: created.id,
+        reference: randomUUID(),
+        name: 'Deletion customer',
+        phone: '03001234567',
+        identityEncrypted: 'sealed',
+        identityHash: randomUUID(),
+        identityLast4: '4567',
+      },
+    });
+    const unit = await db.unit.create({
+      data: {
+        projectId: created.id,
+        number: 'DELETE-1',
+        type: 'RESIDENTIAL_PLOT',
+        size: '4.6775',
+        measurementUnit: 'marla',
+        price: '100',
+        features: [],
+        status: 'SOLD',
+      },
+    });
+    const booking = await db.booking.create({
+      data: {
+        unitId: unit.id,
+        customerId: customer.id,
+        reference: randomUUID(),
+        status: 'CONFIRMED',
+        basePrice: '100',
+        charges: '0',
+        discount: '0',
+        total: '100',
+        downPayment: '10',
+        createdBy: ids.actor,
+      },
+    });
+    const payment = await db.payment.create({
+      data: {
+        bookingId: booking.id,
+        payerId: customer.id,
+        amount: '10',
+        method: 'CASH',
+        paidAt: new Date(),
+        receivingAccountId: own.account.id,
+        status: 'CLEARED',
+        receivedBy: ids.actor,
+      },
+    });
+    await db.receipt.create({ data: { paymentId: payment.id, reference: randomUUID() } });
+    const expense = await db.expense.create({
+      data: {
+        projectId: created.id,
+        unitId: unit.id,
+        bookingId: booking.id,
+        reference: randomUUID(),
+        category: 'OTHER',
+        kind: 'OPERATING',
+        paidTo: 'Test payee',
+        payeeType: 'OTHER',
+        payeeKey: 'OTHER:test',
+        payableAccountId: own.account.id,
+        description: 'Posted expense',
+        amount: '10',
+        incurredAt: new Date(),
+        createdBy: ids.actor,
+      },
+    });
+    const voucher = await db.$transaction(async (tx) => {
+      const voucher = await tx.paymentVoucher.create({
+        data: {
+          projectId: created.id,
+          paymentAccountId: own.account.id,
+          journalId: own.journal.id,
+          reference: randomUUID(),
+          payeeKey: 'OTHER:test',
+          payeeType: 'OTHER',
+          payeeName: 'Test payee',
+          paidAt: new Date(),
+          method: 'CASH',
+          remarks: '',
+          preparedBy: '',
+          approvedBy: '',
+          receivedBy: '',
+          company: {},
+          amount: '10',
+          createdBy: ids.actor,
+        },
+      });
+      await tx.expensePaymentAllocation.create({
+        data: { voucherId: voucher.id, expenseId: expense.id, amount: '10', priorPaid: '0' },
+      });
+      await tx.expense.update({
+        where: { id: expense.id },
+        data: { paidAmount: '10', paymentStatus: 'PAID' },
+      });
+      return voucher;
+    });
+    await expect(db.expense.delete({ where: { id: expense.id } })).rejects.toThrow();
+    await expect(db.payment.delete({ where: { id: payment.id } })).rejects.toThrow();
+    const key = `projects/${created.id}/documents/${randomUUID()}.pdf`;
+    await db.document.create({
+      data: {
+        projectId: created.id,
+        customerId: customer.id,
+        bookingId: booking.id,
+        uploadedBy: ids.actor,
+        key,
+        name: 'Test.pdf',
+        mime: 'application/pdf',
+        size: 1,
+        sha256: 'test',
+      },
+    });
+    const job = await db.backgroundJob.create({
+      data: { projectId: created.id, createdBy: ids.actor, kind: 'REPORT', payload: {} },
+    });
+    const pending = await db.outbox.create({
+      data: { kind: 'export', payload: { jobId: job.id } },
+    });
+    const image = await db.imageAsset.create({
+      data: {
+        projectId: created.id,
+        purpose: 'PROPERTY',
+        uploadedBy: ids.actor,
+        key: `images/${randomUUID()}.png`,
+        name: 'shared.png',
+        mime: 'image/png',
+        size: 1,
+      },
+    });
+    await db.project.update({ where: { id: preserved.id }, data: { photoIds: [image.id] } });
+    const unshared = await db.imageAsset.create({
+      data: {
+        projectId: created.id,
+        purpose: 'PROPERTY',
+        uploadedBy: ids.actor,
+        key: `images/${randomUUID()}.png`,
+        name: 'owned.png',
+        mime: 'image/png',
+        size: 1,
+      },
+    });
+    await request(app)
+      .delete('/api/v1/projects/' + created.id)
+      .set('Authorization', 'Bearer editor')
+      .send({
+        password: 'ProjectAdmin123!',
+        confirmDeleteProperties: true,
+        expectedPropertyCount: 1,
+      })
+      .expect(200);
+    expect(await db.project.findUnique({ where: { id: created.id } })).toBeNull();
+    expect(await db.expense.count({ where: { projectId: created.id } })).toBe(0);
+    expect(await db.paymentVoucher.count({ where: { projectId: created.id } })).toBe(0);
+    expect(await db.journal.count({ where: { projectId: created.id } })).toBe(0);
+    expect(await db.payment.findUnique({ where: { id: payment.id } })).toBeNull();
+    expect(await db.expensePaymentAllocation.count({ where: { voucherId: voucher.id } })).toBe(0);
+    expect(await db.outbox.findUnique({ where: { id: pending.id } })).toBeNull();
+    expect(await db.imageAsset.findUnique({ where: { id: image.id } })).toBeTruthy();
+    expect(await db.imageAsset.findUnique({ where: { id: unshared.id } })).toBeNull();
+    const cleanup = await db.outbox.findMany({
+      where: {
+        kind: 'project-storage-delete',
+        payload: { path: ['projectId'], equals: created.id },
+      },
+    });
+    const queuedKeys = cleanup.flatMap((event) => (event.payload as { keys: string[] }).keys);
+    expect(queuedKeys).toContain(key);
+    expect(queuedKeys).toContain(unshared.key);
+    expect(queuedKeys).not.toContain(image.key);
+    expect(await db.journal.findUnique({ where: { id: foreign.journal.id } })).toBeTruthy();
+    await expect(db.journal.delete({ where: { id: foreign.journal.id } })).rejects.toThrow();
   });
 });

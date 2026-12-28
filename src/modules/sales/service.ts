@@ -1,3 +1,4 @@
+import { ensureCommissionExpense } from './commissions.js';
 import { reservedBookingRefunds, reservedRefundAmount } from '../finance/expense-service.js';
 import { z } from 'zod';
 import { DateTime } from 'luxon';
@@ -86,9 +87,9 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
     );
     const total = basePrice.plus(unit.charges).minus(discount);
     requireState(
-      !decimal(input.brokerageFee).gt(0) || Boolean(input.brokerName),
+      !decimal(input.brokerageFee).gt(0) || Boolean(input.dealerId),
       'BROKER_NAME_REQUIRED',
-      'Enter the broker name when a brokerage fee is set.',
+      'Select a registered dealer when a commission is set.',
       422,
     );
     const owners = input.owners ?? [{ customerId: customer.id, share: '100' }];
@@ -111,15 +112,15 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
     const project = found(await tx.project.findUnique({ where: { id: ctx.projectId } }));
     const today = DateTime.now().setZone(project.timezone).toISODate()!;
     const calculated = calculatePaymentPlan(total, input, project.downPaymentPercent, today);
-    let dealerCommission: Prisma.Decimal | undefined;
-    if (input.dealerId) {
-      const dealer = found(
-        await tx.dealer.findFirst({ where: { id: input.dealerId, projectId: ctx.projectId } }),
-      );
-      if (dealer.commissionPercent.gt(0)) {
-        dealerCommission = total.mul(dealer.commissionPercent).div(100).toDecimalPlaces(2);
-      }
-    }
+    const dealer = input.dealerId
+      ? found(
+          await tx.dealer.findFirst({
+            where: { id: input.dealerId, projectId: ctx.projectId, active: true },
+          }),
+        )
+      : null;
+    const dealerCommission =
+      dealer && decimal(input.brokerageFee).gt(0) ? decimal(input.brokerageFee) : undefined;
     const booking = await tx.booking.create({
       data: {
         reference: await reference(tx, 'BKG'),
@@ -127,7 +128,7 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
         unitId: unit.id,
         customerId: customer.id,
         dealerId: input.dealerId,
-        brokerName: input.brokerName,
+        brokerName: dealer?.name ?? input.brokerName,
         brokerageFee: input.brokerageFee,
         basePrice,
         charges: unit.charges,
@@ -177,6 +178,7 @@ export async function createBooking(ctx: Context, input: z.infer<typeof bookingI
       input.confirm ? 'SOLD' : 'BOOKED',
       'Booking ' + booking.reference,
     );
+    if (input.confirm) await ensureCommissionExpense(tx, ctx, booking.id);
     await audit(tx, ctx, 'booking.created', booking.id);
     if (input.confirm)
       await outbox(tx, 'business-event', {
@@ -215,6 +217,7 @@ export async function confirmBooking(ctx: Context, bookingId: string) {
     });
     await unitState(tx, ctx, booking.unitId, 'SOLD', 'Booking confirmed');
 
+    await ensureCommissionExpense(tx, ctx, booking.id);
     await audit(tx, ctx, 'booking.confirmed', booking.id);
     await outbox(tx, 'business-event', {
       projectId: ctx.projectId,

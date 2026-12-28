@@ -2,12 +2,64 @@ import type { Express } from 'express';
 import { z } from 'zod';
 import { db, transaction } from '../../database/client.js';
 import { endpoint, uuid, id, paginationQuery, pagination, paged } from '../../common/http.js';
-import { positiveMoney, sum } from '../../common/money.js';
+import { money, decimal, sum } from '../../common/money.js';
+import type { Prisma } from '@prisma/client';
 import { found, requireState } from '../../common/errors.js';
 import { audit } from '../../common/operations.js';
 import { requireImage } from '../images/service.js';
+import { encrypt, decrypt } from '../../common/security.js';
+import type { Context } from '../../common/context.js';
+import type { Dealer } from '@prisma/client';
 
 const root = '/projects/:projectId';
+const contact = {
+  email: z.union([z.email().max(200), z.literal('')]).default(''),
+  address: z.string().trim().max(500).default(''),
+  cnic: z
+    .string()
+    .trim()
+    .max(15)
+    .refine(
+      (value) => !value || /^\d{5}-?\d{7}-?\d$/.test(value),
+      'Enter a 13-digit CNIC, with or without hyphens.',
+    )
+    .default(''),
+};
+function dealerView(ctx: Context, dealer: Dealer) {
+  const { cnicEncrypted, ...record } = dealer;
+  const cnic = cnicEncrypted ? decrypt(cnicEncrypted) : '';
+  return {
+    ...record,
+    cnic: ctx.actor.permissions.has('dealers.manage') ? cnic : undefined,
+    cnicLast4: cnic ? cnic.slice(-4) : undefined,
+  };
+}
+const commissionRate = money.refine(
+  (value) => decimal(value).lte(100),
+  'Commission rate must be between 0 and 100.',
+);
+function totals(
+  commissions: {
+    amount: Prisma.Decimal;
+    status: string;
+    requiresReview: boolean;
+    expense: { amount: Prisma.Decimal; paidAmount: Prisma.Decimal; status: string } | null;
+  }[],
+) {
+  const active = commissions.filter((c) => c.status !== 'REJECTED');
+  const paid = sum(active.map((c) => c.expense?.paidAmount ?? 0));
+  const pending = sum(
+    active.map((c) =>
+      c.expense?.status === 'POSTED' ? c.expense.amount.minus(c.expense.paidAmount) : 0,
+    ),
+  );
+  return {
+    totalCommission: sum(active.map((c) => c.amount)).toFixed(2),
+    commissionPaid: paid.toFixed(2),
+    commissionPending: pending.toFixed(2),
+    commissionNeedsReview: active.filter((c) => c.requiresReview).length,
+  };
+}
 
 export function dealerRoutes(app: Express) {
   endpoint(
@@ -44,7 +96,14 @@ export function dealerRoutes(app: Express) {
               where: { status: 'CONFIRMED' },
               select: { id: true, total: true },
             },
-            commissions: { select: { amount: true, status: true } },
+            commissions: {
+              select: {
+                amount: true,
+                status: true,
+                requiresReview: true,
+                expense: { select: { amount: true, paidAmount: true, status: true } },
+              },
+            },
           },
           ...pagination(q),
           orderBy: [{ createdAt: q.sort }, { id: q.sort }],
@@ -54,10 +113,6 @@ export function dealerRoutes(app: Express) {
 
       const formatted = items.map((d) => {
         const salesTotal = sum(d.bookings.map((b) => b.total));
-        const commissionTotal = sum(d.commissions.map((c) => c.amount));
-        const settledCommission = sum(
-          d.commissions.filter((c) => c.status === 'COMPLETED').map((c) => c.amount),
-        );
         return {
           id: d.id,
           name: d.name,
@@ -69,9 +124,7 @@ export function dealerRoutes(app: Express) {
           assignedProperties: d.allocations.length,
           soldProperties: d.bookings.length,
           totalSalesValue: salesTotal.toFixed(2),
-          totalCommission: commissionTotal.toFixed(2),
-          commissionPaid: settledCommission.toFixed(2),
-          commissionPending: commissionTotal.minus(settledCommission).toFixed(2),
+          ...totals(d.commissions),
         };
       });
 
@@ -89,8 +142,9 @@ export function dealerRoutes(app: Express) {
       body: z
         .object({
           name: z.string().trim().min(2).max(200),
+          ...contact,
           phone: z.string().trim().min(6).max(30),
-          commissionPercent: positiveMoney.default('0'),
+          commissionPercent: commissionRate.default('0'),
           photoId: uuid.optional(),
         })
         .strict(),
@@ -104,12 +158,15 @@ export function dealerRoutes(app: Express) {
             projectId: ctx.projectId,
             name: b.name,
             phone: b.phone,
+            email: b.email,
+            address: b.address,
+            cnicEncrypted: b.cnic ? encrypt(b.cnic.replace(/-/g, '')) : null,
             commissionPercent: b.commissionPercent,
             photoId: b.photoId,
           },
         });
         await audit(tx, ctx, 'dealer.created', dealer.id);
-        return dealer;
+        return dealerView(ctx, dealer);
       }),
   );
 
@@ -164,6 +221,18 @@ export function dealerRoutes(app: Express) {
                   status: true,
                   settledAt: true,
                   paymentReference: true,
+                  requiresReview: true,
+                  expenseId: true,
+                  expense: {
+                    select: {
+                      id: true,
+                      reference: true,
+                      amount: true,
+                      paidAmount: true,
+                      status: true,
+                      paymentStatus: true,
+                    },
+                  },
                   booking: { select: { reference: true } },
                 },
                 orderBy: { id: 'desc' },
@@ -175,15 +244,15 @@ export function dealerRoutes(app: Express) {
         const salesTotal = sum(
           dealer.bookings.filter((b) => b.status === 'CONFIRMED').map((b) => b.total),
         );
-        const commissionTotal = sum(dealer.commissions.map((c) => c.amount));
-        const settledCommission = sum(
-          dealer.commissions.filter((c) => c.status === 'COMPLETED').map((c) => c.amount),
-        );
 
         return {
           id: dealer.id,
           name: dealer.name,
           phone: dealer.phone,
+          email: dealer.email,
+          address: dealer.address,
+          cnic: dealerView(ctx, dealer).cnic,
+          cnicLast4: dealerView(ctx, dealer).cnicLast4,
           active: dealer.active,
           commissionPercent: dealer.commissionPercent.toFixed(2),
           photoId: dealer.photoId,
@@ -191,9 +260,7 @@ export function dealerRoutes(app: Express) {
           assignedProperties: dealer.allocations.length,
           soldProperties: dealer.bookings.filter((b) => b.status === 'CONFIRMED').length,
           totalSalesValue: salesTotal.toFixed(2),
-          totalCommission: commissionTotal.toFixed(2),
-          commissionPaid: settledCommission.toFixed(2),
-          commissionPending: commissionTotal.minus(settledCommission).toFixed(2),
+          ...totals(dealer.commissions),
           allocations: dealer.allocations.map((a) => ({
             unitId: a.unitId,
             expiresAt: a.expiresAt.toISOString(),
@@ -223,6 +290,16 @@ export function dealerRoutes(app: Express) {
             status: c.status,
             settledAt: c.settledAt?.toISOString() ?? null,
             paymentReference: c.paymentReference,
+            bookingId: c.bookingId,
+            expenseId: c.expenseId,
+            requiresReview: c.requiresReview,
+            paid: c.expense?.paidAmount.toFixed(2) ?? '0.00',
+            remaining:
+              c.expense?.status === 'POSTED'
+                ? c.expense.amount.minus(c.expense.paidAmount).toFixed(2)
+                : '0.00',
+            paymentStatus:
+              c.expense?.paymentStatus ?? (c.requiresReview ? 'Needs review' : 'Not yet posted'),
           })),
         };
       }),
@@ -239,7 +316,10 @@ export function dealerRoutes(app: Express) {
         .object({
           name: z.string().trim().min(2).max(200).optional(),
           phone: z.string().trim().min(6).max(30).optional(),
-          commissionPercent: positiveMoney.optional(),
+          email: contact.email.optional(),
+          address: contact.address.optional(),
+          cnic: contact.cnic.optional(),
+          commissionPercent: commissionRate.optional(),
           active: z.boolean().optional(),
           photoId: uuid.nullable().optional(),
         })
@@ -249,12 +329,18 @@ export function dealerRoutes(app: Express) {
       transaction(async (tx) => {
         found(await tx.dealer.findFirst({ where: { id: id(req), projectId: ctx.projectId } }));
         if (b.photoId) await requireImage(tx, ctx, b.photoId, 'DEALER');
+        const { cnic, ...fields } = b;
         const updated = await tx.dealer.update({
           where: { id: id(req) },
-          data: b,
+          data: {
+            ...fields,
+            ...(cnic !== undefined
+              ? { cnicEncrypted: cnic ? encrypt(cnic.replace(/-/g, '')) : null }
+              : {}),
+          },
         });
         await audit(tx, ctx, 'dealer.updated', updated.id);
-        return updated;
+        return dealerView(ctx, updated);
       }),
   );
 
@@ -369,107 +455,14 @@ export function dealerRoutes(app: Express) {
       summary: 'Settle a pending dealer commission',
       body: z.object({ paymentReference: z.string().trim().min(3).max(200) }).strict(),
     },
-    async (ctx, b, _q, req) =>
-      transaction(async (tx) => {
-        const commission = found(
-          await tx.dealerCommission.findFirst({
-            where: { id: id(req), dealer: { projectId: ctx.projectId } },
-          }),
-        );
-        requireState(
-          commission.status === 'PENDING',
-          'COMMISSION_NOT_PENDING',
-          'Only pending commissions can be settled.',
-          422,
-        );
-
-        const updated = await tx.dealerCommission.update({
-          where: { id: commission.id },
-          data: {
-            status: 'COMPLETED',
-            settledAt: new Date(),
-            paymentReference: b.paymentReference,
-          },
-        });
-
-        await audit(tx, ctx, 'dealer.commission_settled', commission.id, {
-          amount: commission.amount.toFixed(2),
-          paymentReference: b.paymentReference,
-        });
-
-        return updated;
-      }),
-  );
-
-  // Public computerized property file verification endpoint (no sensitive CNIC/phone revealed)
-  endpoint(
-    app,
-    'get',
-    '/verify/file/:reference',
-    {
-      public: true,
-      summary: 'Public computerized property file verification without sensitive customer data',
-    },
-    async (_ctx, _b, _q, req) => {
-      const ref = String(req.params.reference ?? '').trim();
-      if (!ref) {
-        throw new Error('Reference is required');
-      }
-
-      const booking = await db.booking.findFirst({
-        where: { reference: { equals: ref, mode: 'insensitive' } },
-        include: {
-          unit: {
-            select: {
-              number: true,
-              type: true,
-              phase: true,
-              block: true,
-              tower: true,
-              floor: true,
-              size: true,
-              measurementUnit: true,
-              project: { select: { name: true, code: true, currency: true } },
-            },
-          },
-          customer: {
-            select: {
-              name: true,
-              identityLast4: true,
-            },
-          },
-        },
-      });
-
-      if (!booking) {
-        return {
-          valid: false,
-          reference: ref,
-          message: 'No official property file found matching this registration reference.',
-          verifiedAt: new Date().toISOString(),
-        };
-      }
-
-      return {
-        valid: true,
-        reference: booking.reference,
-        status: booking.status,
-        projectName: booking.unit.project.name,
-        projectCode: booking.unit.project.code,
-        propertyNumber: booking.unit.number,
-        propertyType: booking.unit.type,
-        phase: booking.unit.phase,
-        block: booking.unit.block,
-        tower: booking.unit.tower,
-        floor: booking.unit.floor,
-        size: `${booking.unit.size} ${booking.unit.measurementUnit}`,
-        total: booking.total.toFixed(2),
-        currency: booking.unit.project.currency,
-        customerName: booking.customer.name,
-        customerIdentityLast4: booking.customer.identityLast4,
-        confirmedAt: booking.confirmedAt?.toISOString() ?? null,
-        verifiedAt: new Date().toISOString(),
-      };
+    async () => {
+      requireState(
+        false,
+        'COMMISSION_VOUCHER_REQUIRED',
+        'Record the commission payment using the linked expense payment voucher.',
+        409,
+      );
+      return {};
     },
   );
 }

@@ -497,7 +497,14 @@ async function queryReport(
               status: true,
               price: true,
               expenses: {
-                where: { status: 'POSTED', kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED'] } },
+                where: {
+                  status: 'POSTED',
+                  kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED', 'DEALER_COMMISSION'] },
+                  OR: [
+                    { dealerCommission: null },
+                    { dealerCommission: { booking: { status: 'CANCELLED' } } },
+                  ],
+                },
                 select: { amount: true, treatment: true },
               },
               bookings: {
@@ -850,7 +857,14 @@ async function queryReport(
           unit: {
             include: {
               expenses: {
-                where: { status: 'POSTED', kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED'] } },
+                where: {
+                  status: 'POSTED',
+                  kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED', 'DEALER_COMMISSION'] },
+                  OR: [
+                    { dealerCommission: null },
+                    { dealerCommission: { booking: { status: 'CANCELLED' } } },
+                  ],
+                },
                 select: { amount: true, treatment: true },
               },
               bookings: {
@@ -1363,7 +1377,14 @@ export async function dealsProfitability(projectId: string) {
             status: true,
             price: true,
             expenses: {
-              where: { status: 'POSTED', kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED'] } },
+              where: {
+                status: 'POSTED',
+                kind: { in: ['LEGACY', 'OPERATING', 'CAPITALIZED', 'DEALER_COMMISSION'] },
+                OR: [
+                  { dealerCommission: null },
+                  { dealerCommission: { booking: { status: 'CANCELLED' } } },
+                ],
+              },
               select: { amount: true, treatment: true },
             },
             bookings: {
