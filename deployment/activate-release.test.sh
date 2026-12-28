@@ -34,6 +34,7 @@ docker() {
       printf 'private database backup fixture\n'
     elif [[ " $* " == *' run --rm '* ]]; then
       [[ "$SCENARIO" != migration-failure ]] || return 17
+      [[ "$SCENARIO" != backfill-failure || "$*" != *backfill-letter-search.js* ]] || return 20
     elif [[ " $* " == *' up -d '* ]]; then
       if [[ "$*" == *compose.rollback.yaml* ]]; then
         echo old > "$MOCK_STATE"
@@ -65,7 +66,7 @@ docker() {
 }
 export -f docker flock
 
-for SCENARIO in success missing-postgres backup-failure migration-failure activation-failure verification-failure; do
+for SCENARIO in success missing-postgres backup-failure migration-failure backfill-failure activation-failure verification-failure; do
   export SCENARIO
   : > "$DOCKER_LOG"
   echo old > "$MOCK_STATE"
@@ -83,8 +84,9 @@ for SCENARIO in success missing-postgres backup-failure migration-failure activa
     backup_line=$(grep -n 'pg_dump' "$DOCKER_LOG" | cut -d: -f1)
     stop_line=$(grep -n 'stop api worker' "$DOCKER_LOG" | cut -d: -f1)
     migration_line=$(grep -n 'npm run db:migrate' "$DOCKER_LOG" | cut -d: -f1)
+    backfill_line=$(grep -n "node dist/scripts/backfill-letter-search.js" "$DOCKER_LOG" | cut -d: -f1)
     up_line=$(grep -n ' up -d ' "$DOCKER_LOG" | cut -d: -f1)
-    [[ "$backup_line" -lt "$stop_line" && "$stop_line" -lt "$migration_line" && "$migration_line" -lt "$up_line" ]]
+    [[ "$backup_line" -lt "$stop_line" && "$stop_line" -lt "$migration_line" && "$migration_line" -lt "$backfill_line" && "$backfill_line" -lt "$up_line" ]]
   else
     [[ "$status" != 0 ]] || { echo "Expected $SCENARIO to fail"; exit 1; }
     if [[ "$SCENARIO" == missing-postgres || "$SCENARIO" == backup-failure ]]; then
