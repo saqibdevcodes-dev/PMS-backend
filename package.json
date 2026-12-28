@@ -9,9 +9,9 @@
   "scripts": {
     "prepare": "husky",
     "verify:precommit": "npm run db:generate && npm run typecheck && npm run lint && npm run format:check && npm run test:unit && npm run build",
-    "dev": "node init && tsx watch src/server.ts",
-    "build": "node init && tsc -p tsconfig.build.json",
-    "start": "node init && node dist/src/server.js",
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/src/server.js",
     "worker": "tsx src/jobs/worker.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
